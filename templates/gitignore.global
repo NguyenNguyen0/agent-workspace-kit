@@ -1,0 +1,15 @@
+# Secret và khoá
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+.secrets/
+# File cá nhân của agent
+CLAUDE.local.md
+AGENTS.override.md
+.claude/settings.local.json
+.scratch/

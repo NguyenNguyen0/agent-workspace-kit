@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+# wskit pre-commit: gitleaks (nếu có) + quét giá trị secret của workspace trong file staged.
+# Repo dùng husky/lefthook: thêm dòng `wskit precommit` vào hook của công cụ đó thay vì file này.
+if command -v wskit >/dev/null 2>&1; then
+  exec wskit precommit
+fi
+echo "[wskit] Không tìm thấy lệnh wskit trong PATH, bỏ qua kiểm tra secret." >&2
+exit 0
