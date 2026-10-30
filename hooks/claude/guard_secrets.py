@@ -85,9 +85,13 @@ def main() -> None:
         cmd = ti.get("command", "")
         dirs = [str(d) for d in secret_dirs(cfg, root)]
         names = {Path(d).name for d in dirs}
-        mentions_store = any(d in cmd for d in dirs) or any(
-            re.search(rf"(^|[\s/'\"]){re.escape(n)}/", cmd) for n in names)
-        if mentions_store and re.search(rf"(^|[|;&(\s]){READ_VERBS}\b", cmd):
+        def mentions_store(s: str) -> bool:
+            return any(d in s for d in dirs) or any(
+                re.search(rf"(^|[\s/'\"=@]){re.escape(n)}/", s) for n in names)
+        # Chỉ chặn khi CÙNG một đoạn lệnh vừa là động từ đọc vừa chạm kho.
+        # `source .secrets/x.env && wrangler ... | tail` hợp lệ: tail không đọc kho.
+        segments = re.split(r"[|;&()\n`]+", cmd)
+        if any(re.match(rf"\s*(sudo\s+)?{READ_VERBS}\b", s) and mentions_store(s) for s in segments):
             deny("Lệnh này in hoặc sao chép nội dung kho secret. Dùng `source <file> && <lệnh>` "
                  "để nạp biến mà không in giá trị.")
         if re.search(r"(^|[|;&]\s*)(env|printenv|export\s+-p|set)\s*($|[|;&>])", cmd):
