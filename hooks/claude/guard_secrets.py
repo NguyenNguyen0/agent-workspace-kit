@@ -58,6 +58,10 @@ def main() -> None:
     if tool == "Read":
         p = Path(ti.get("file_path", ""))
         p = p if p.is_absolute() else cwd / p
+        # Workspace tự cho phép agent đọc vài file cụ thể: [secrets].agent_readable (đường dẫn từ root)
+        readable = {(root / f).resolve() for f in cfg["secrets"].get("agent_readable", [])}
+        if p.resolve() in readable:
+            return
         if is_secret_store(p, root, cfg) and not p.name.endswith((".example", ".md")):
             deny(f"Không đọc trực tiếp file secret '{p.name}'. Dùng biến môi trường "
                  "(đã nạp qua .claude/settings.local.json) hoặc `source` file trong lệnh Bash.")
