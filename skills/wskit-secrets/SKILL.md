@@ -14,7 +14,8 @@ description: Cách làm việc với tài khoản test, biến môi trường, S
 - SSH: `ssh <alias> '<lệnh>'`. Alias nằm trong `~/.ssh/config`.
 
 ## Không được
-- `cat`/`Read` file trong kho secret, `env`, `printenv`, `echo $SECRET`. Hook `guard_secrets` sẽ chặn; đừng tìm cách lách (base64, python -c, ghi ra file tạm).
+- `env`, `printenv`, `echo $SECRET`. Hook `guard_secrets` sẽ chặn; đừng tìm cách lách (base64, python -c, ghi ra file tạm).
+- Đọc file trong kho secret được phép khi task cần, nhưng không chép giá trị ra chỗ khác.
 - Đưa giá trị secret vào output cuối, commit message, log, ảnh chụp màn hình, file test fixture.
 
 ## Thêm secret hoặc tài khoản test mới

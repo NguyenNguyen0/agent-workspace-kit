@@ -7,7 +7,7 @@
 - Tài liệu lâu dài chỉ đặt ở các vị trí trong `[markdown].allow` của `.wskit.toml`.
 
 ### Secret
-- Kho secret: `{{secrets_dir}}` (ngoài git). Không đọc, không in, không chép giá trị ra file khác.
+- Kho secret: `{{secrets_dir}}` (ngoài git). Không in, không chép giá trị ra file khác.
 - Biến có sẵn trong mọi lệnh Bash: {{agent_keys}}
 - Secret khác, chỉ `source` trong lệnh khi thật sự cần: {{other_files}}
 - Trong code, test, docs, script chỉ tham chiếu tên biến. `.env.example` để trống giá trị.

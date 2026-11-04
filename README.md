@@ -25,7 +25,7 @@ agent-workspace-kit/
 ├── rules/agent-workspace.md    # rule chung, import vào ~/.claude/CLAUDE.md
 ├── hooks/
 │   ├── claude/guard_md.py      # PreToolUse: chặn tạo .md ngoài allowlist
-│   ├── claude/guard_secrets.py # PreToolUse: chặn ghi/đọc/in giá trị secret
+│   ├── claude/guard_secrets.py # PreToolUse: chặn ghi/in giá trị secret
 │   └── git/pre-commit          # gọi `wskit precommit` (gitleaks + quét giá trị)
 ├── skills/
 │   ├── wskit-init/             # agent thiết lập workspace mới
@@ -36,7 +36,7 @@ agent-workspace-kit/
 │   ├── workspace-block.md      # khối chèn vào CLAUDE.md / CLAUDE.local.md
 │   ├── gitignore.global        # khối chèn vào global gitignore
 │   └── secrets/{README.md, agent.env}
-└── tests/e2e.sh                # 54 test, chạy trong HOME giả
+└── tests/e2e.sh                # 57 test, chạy trong HOME giả
 ```
 
 ## Các lớp bảo vệ
@@ -44,7 +44,7 @@ agent-workspace-kit/
 | Lớp | Thành phần | Bắt được gì | Áp dụng cho |
 |---|---|---|---|
 | 1. Chỉ dẫn | `rules/` + khối Workspace | Agent biết không tạo .md, chỉ dùng tên biến | Claude Code, Codex |
-| 2. Hook agent | `guard_md.py`, `guard_secrets.py` | Chặn ngay khi agent định ghi file/đọc kho/in biến | Claude Code |
+| 2. Hook agent | `guard_md.py`, `guard_secrets.py` | Chặn ngay khi agent định ghi file/ghi giá trị secret/in biến | Claude Code |
 | 3. Ignore | global gitignore + `.git/info/exclude` | File secret, `CLAUDE.local.md`, `.scratch/` không bị `git add` | Mọi công cụ |
 | 4. Pre-commit | `wskit precommit` (+ gitleaks) | Giá trị secret đã bị chép vào file thường | Mọi công cụ, mọi người |
 | 5. Rà soát | `wskit scan`, `wskit doctor`, `wskit md` | Rò rỉ cũ, cấu hình thiếu, .md tồn đọng | Chạy tay hoặc định kỳ |

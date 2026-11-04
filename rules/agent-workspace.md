@@ -8,7 +8,7 @@
 - Skill/plugin có đường dẫn lưu mặc định (vd `docs/superpowers/plans`) thì dùng `scratch_dir` thay thế.
 
 ## Secret
-- Không đọc, in (`cat`, `echo`, `env`, `printenv`) hay chép giá trị secret vào bất kỳ file nào trong repo: code, test, docs, script, log, commit message.
+- Không in (`echo`, `env`, `printenv`) hay chép giá trị secret vào bất kỳ file nào trong repo: code, test, docs, script, log, commit message.
 - Chỉ tham chiếu bằng tên biến môi trường. Khi tạo `.env` cho service, chỉ cập nhật `.env.example` với giá trị rỗng.
 - Kiểm tra biến có tồn tại bằng `test -n "$TEN_BIEN" && echo set`, không in giá trị.
 - SSH dùng alias trong `~/.ssh/config`.

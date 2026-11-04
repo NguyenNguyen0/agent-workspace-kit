@@ -472,7 +472,7 @@ def cmd_doctor(a) -> int:
 # ------------------------------------------------------------------ install-global
 HOOK_GROUPS = [
     ("Write", "guard_md.py"),
-    ("Write|Edit|MultiEdit|Read|Bash", "guard_secrets.py"),
+    ("Write|Edit|MultiEdit|Bash", "guard_secrets.py"),
 ]
 
 
