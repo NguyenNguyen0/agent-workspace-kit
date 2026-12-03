@@ -1,6 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 
-const redo = ($: Parameters<Parameters<typeof test>[1]>[0]) => $.command.run({ command: 'redo', args: '' })
+// Events the typed `$` does not list (prompt.edit, prompt.change) are raised through this view.
+type Call = (e: unknown) => Promise<unknown>
+type Raw = { prompt: { edit: Call; change: Call }; command: { run: Call } }
+const raw = ($: unknown) => $ as Raw
+const redo = ($: unknown) =>
+  raw($).command.run({ command: 'redo', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
 const edit = (text: string, inputText: string) =>
   ({ origin: { kind: 'composer' }, text, cursor: text.length, start: text.length, end: text.length, inputText }) as const
 
@@ -17,16 +22,16 @@ test('ctrl+y puts back what ctrl+z took away, and a new edit forgets it', async 
   })
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.prompt.edit(edit('', 'abc'))
-  await $.prompt.change({ text: '', cursor: 0, origin: { kind: 'undo' } }) // ctrl+z
+  await raw($).prompt.edit(edit('', 'abc'))
+  await raw($).prompt.change({ text: '', cursor: 0, origin: { kind: 'undo' } }) // ctrl+z
   await redo($) // ctrl+y
   expect(filled).toEqual(['abc'])
 
   await redo($) // nothing left to redo
   expect(filled).toEqual(['abc'])
 
-  await $.prompt.change({ text: 'ab', cursor: 2, origin: { kind: 'undo' } })
-  await $.prompt.edit(edit('ab', 'x')) // a new edit drops the redo branch
+  await raw($).prompt.change({ text: 'ab', cursor: 2, origin: { kind: 'undo' } })
+  await raw($).prompt.edit(edit('ab', 'x')) // a new edit drops the redo branch
   await redo($)
   expect(filled).toEqual(['abc'])
 })
@@ -49,7 +54,7 @@ test('the band counts edited files and done todos', async ($, on) => {
 
   const ui = await $.ui.mount({
     plugin: 'tui-plus', component: 'AbovePrompt', requestId: 'band', surface: 'terminal',
-    props: { hasSurvey: false },
+    props: { hasSurvey: false } as never, // the other props are the engine's
   })
   expect((await ui.find({ type: 'Text', text: /Todo 1\/2/ }))?.text).toBeDefined()
   expect((await ui.find({ type: 'Text', text: /\+2/ }))?.text).toBe('+2')

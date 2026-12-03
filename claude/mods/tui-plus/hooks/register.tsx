@@ -12,8 +12,8 @@ const lines = (s: string | undefined): number => (s ? s.split('\n').length : 0)
 const short = (p: string): string => p.split('/').slice(-3).join('/')
 const mmss = (s: number): string => (s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${s}s`)
 
-// Ctrl+Z is bound to chat:undo in keybindings.json. The engine has no redo,
-// so keep the drafts an undo took away and put one back on Ctrl+Y (or /redo).
+// Alt+Z is bound to chat:undo in keybindings.json. The engine has no redo,
+// so keep the drafts an undo took away and put one back on Ctrl+Y, Alt+Y or /redo.
 let cur = { text: '', cursor: 0 }
 const redo: { text: string; cursor: number }[] = []
 
@@ -34,18 +34,18 @@ async function track($: EngineInterface, path: string, add: number, del: number)
 }
 
 export const register: Register = on => {
-  // ---- Ctrl+Y ------------------------------------------------------------
+  // ---- redo: Ctrl+Y / Alt+Y ----------------------------------------------
   on('session.start', async ($, e, next) => {
     cur = await $.prompt.read()
-    await $.command.register({ name: 'panel', description: 'Mở panel Session: file đã sửa, todo, agent nền' })
-    await $.command.register({ name: 'redo', description: 'Làm lại thay đổi vừa hoàn tác trong ô nhập (Ctrl+Y)' })
+    await $.command.register({ name: 'panel', description: 'Open the Session panel: edited files, todos, background agents' })
+    await $.command.register({ name: 'redo', description: 'Redo the change last undone in the prompt (Ctrl+Y / Alt+Y)' })
     return next(e)
   })
 
   on('prompt.edit', async ($, e, next) => {
     const r = await next(e)
     cur = { text: r.text, cursor: r.cursor }
-    redo.length = 0 // sửa mới thì bỏ nhánh làm lại, như trình soạn thảo thường
+    redo.length = 0 // a new edit drops the redo branch, as in any editor
     return r
   })
 
@@ -58,14 +58,14 @@ export const register: Register = on => {
   })
 
   on('ui.key', { component: 'Prompt', key: 'y' }, async ($, e, next) => {
-    if (!e.ctrl) return next(e)
+    if (!e.ctrl && !e.meta) return next(e)
     await doRedo($)
     return {}
   })
 
-  on('command.run', { command: 'redo' }, async $ => ({ text: (await doRedo($)) ? 'Đã làm lại.' : 'Không có gì để làm lại.' }))
+  on('command.run', { command: 'redo' }, async $ => ({ text: (await doRedo($)) ? 'Redone.' : 'Nothing to redo.' }))
 
-  // ---- thu thập: todo, file đã sửa, agent nền ----------------------------
+  // ---- collect: todos, edited files, background agents -------------------
   on('tool.call', { tool: 'TodoWrite' }, async ($, e, next) => {
     const ran = await next(e)
     if (ran.deny === undefined && ran.isError !== true) {
@@ -96,7 +96,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // ---- toast khi xong lượt dài -------------------------------------------
+  // ---- toast after a long turn -------------------------------------------
   let startedAt = 0
   on('prompt.submit', async ($, e, next) => {
     startedAt = await $.clock.now()
@@ -104,11 +104,11 @@ export const register: Register = on => {
   })
   on('turn.complete', async ($, e, next) => {
     const seconds = Math.round(((await $.clock.now()) - startedAt) / 1000)
-    if (startedAt > 0 && seconds >= 60) $.ui.toast(`Xong lượt · ${mmss(seconds)}`)
+    if (startedAt > 0 && seconds >= 60) $.ui.toast(`Turn finished · ${mmss(seconds)}`)
     return next(e)
   })
 
-  // ---- dải trên ô nhập ---------------------------------------------------
+  // ---- band above the prompt ---------------------------------------------
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const [t, f, a] = [await read($, todos), await read($, files), await read($, agents)]
     if (e.props.hasSurvey || (t.length === 0 && f.length === 0 && a.length === 0)) return next(e)
@@ -120,18 +120,18 @@ export const register: Register = on => {
     return (
       <Box>
         {t.length > 0 && <Text>Todo {done}/{t.length} · </Text>}
-        <Text>{f.length} file đã sửa </Text>
+        <Text>{f.length} {f.length === 1 ? 'file' : 'files'} edited </Text>
         <Text color="green">+{add}</Text>
         <Text> </Text>
         <Text color="red">−{del}</Text>
-        {a.length > 0 && <Text> · {a.length} agent nền</Text>}
+        {a.length > 0 && <Text> · {a.length} background {a.length === 1 ? 'agent' : 'agents'}</Text>}
         <Text> </Text>
-        <Button key="open" label="Mở panel" onPress={() => $.ui.open({ id: PANE, title: 'Session' })} />
+        <Button key="open" label="Open panel" onPress={() => $.ui.open({ id: PANE, title: 'Session' })} />
       </Box>
     )
   })
 
-  // ---- ô context cạnh ô nhập (chỉ toàn màn hình) -------------------------
+  // ---- context cell beside the prompt (fullscreen only) ------------------
   let pct: number | undefined
   on('session.measure', ($, e, next) => {
     pct = e.context.percent
@@ -151,10 +151,10 @@ export const register: Register = on => {
     )
   })
 
-  // ---- panel Session -----------------------------------------------------
+  // ---- Session panel -----------------------------------------------------
   on('command.run', { command: 'panel' }, async $ => {
     await $.ui.open({ id: PANE, title: 'Session' })
-    return { text: 'Đã mở panel Session.' }
+    return { text: 'Session panel opened.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -166,8 +166,8 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
-          <Text dimColor>Đã sửa trong phiên · {f.length} file</Text>
-          {f.length === 0 && <Text dimColor>chưa có</Text>}
+          <Text dimColor>Edited this session · {f.length} {f.length === 1 ? 'file' : 'files'}</Text>
+          {f.length === 0 && <Text dimColor>none yet</Text>}
           {f.map(x => (
             <Text>
               {short(x.path).slice(-width)} <Text color="green">+{x.add}</Text> <Text color="red">−{x.del}</Text>
@@ -176,14 +176,14 @@ export const register: Register = on => {
         </Box>
         <Box flexDirection="column">
           <Text dimColor>Todo · {t.filter(x => x.status === 'completed').length}/{t.length}</Text>
-          {t.length === 0 && <Text dimColor>chưa có</Text>}
+          {t.length === 0 && <Text dimColor>none yet</Text>}
           {t.map(x => (
             <Text dimColor={x.status === 'completed'}>{mark[x.status]} {x.content}</Text>
           ))}
         </Box>
         <Box flexDirection="column">
-          <Text dimColor>Agent nền · {a.length}</Text>
-          {a.length === 0 && <Text dimColor>không có</Text>}
+          <Text dimColor>Background agents · {a.length}</Text>
+          {a.length === 0 && <Text dimColor>none</Text>}
         </Box>
       </Box>
     )

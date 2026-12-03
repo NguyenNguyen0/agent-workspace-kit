@@ -1,1 +1,1 @@
-{ "name": "tui-plus", "version": "0.1.0", "description": "Ctrl+Y làm lại, dải trạng thái trên ô nhập, panel Session (/panel), toast khi xong lượt dài", "types": "./types/index.d.ts" }
+{ "name": "tui-plus", "version": "0.1.0", "description": "Redo for the prompt (Ctrl+Y / Alt+Y), a status band above the prompt, a Session panel (/panel), and a toast after long turns", "types": "./types/index.d.ts" }

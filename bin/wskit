@@ -722,9 +722,9 @@ def install_claude_config(home: Path, uninstall: bool) -> None:
 
     sp = cdir / "settings.json"
     settings = json.loads(sp.read_text()) if sp.exists() else {}
-    cmd = 'bash "$HOME/.claude/statusline.sh"'
-    if not uninstall and settings.get("statusLine", {}).get("command") != cmd:
-        settings["statusLine"] = {"type": "command", "command": cmd}
+    want = {"type": "command", "command": 'bash "$HOME/.claude/statusline.sh"', "refreshInterval": 30}  # 30s: đồng hồ cache
+    if not uninstall and settings.get("statusLine") != want:
+        settings["statusLine"] = want
         sp.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
         ok("statusLine trong settings.json")
 
@@ -732,6 +732,9 @@ def install_claude_config(home: Path, uninstall: bool) -> None:
     kp = cdir / "keybindings.json"
     mine = json.loads((KIT / "claude/keybindings.json").read_text())
     cur = json.loads(kp.read_text()) if kp.exists() else {k: v for k, v in mine.items() if k != "bindings"} | {"bindings": []}
+    for block in cur["bindings"]:  # phím kit từng gán nhưng đã bỏ (ctrl+z không hoàn tác được: terminal giữ lại)
+        if block.get("context") == "Chat" and block["bindings"].get("ctrl+z") == "chat:undo":
+            block["bindings"].pop("ctrl+z")
     for block in mine["bindings"]:
         have = next((b for b in cur["bindings"] if b.get("context") == block["context"]), None)
         if uninstall:
@@ -748,7 +751,7 @@ def install_claude_config(home: Path, uninstall: bool) -> None:
         kp.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\n")
     elif kp.exists():
         kp.unlink()
-    ok("keybindings.json: ctrl+z hoàn tác, ctrl+y thuộc mod" if not uninstall else "Gỡ phím tắt khỏi keybindings.json")
+    ok("keybindings.json: alt+z hoàn tác, ctrl+y làm lại (mod)" if not uninstall else "Gỡ phím tắt khỏi keybindings.json")
 
     # mod tui-plus qua marketplace trỏ vào repo kit
     if not shutil.which("claude"):

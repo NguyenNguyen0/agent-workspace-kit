@@ -84,9 +84,9 @@ Thư mục `claude/`, `install.sh` nối vào `~/.claude` (chạy lại bao nhi�
 
 | File | Nối vào | Làm gì |
 |---|---|---|
-| `claude/statusline.sh` | `~/.claude/statusline.sh` (symlink; bản cũ giữ ở `.bak-wskit`) | 2 dòng: model · thư mục · nhánh git `+staged ~sửa ?mới`; thanh context (xanh/vàng/đỏ) · cost · thời gian · badge ponytail/caveman. Cần `jq`, `git` |
-| `claude/keybindings.json` | gộp vào `~/.claude/keybindings.json` | `ctrl+z` = hoàn tác trong ô nhập (thay vì tạm dừng), `ctrl+y` giao cho mod |
-| `claude/mods/tui-plus/` | cài qua marketplace `agent-workspace-kit` (đọc thẳng từ repo) | `ctrl+y` làm lại; dải trên ô nhập (todo, file đã sửa, agent nền); `/panel` mở panel Session; `/redo`; toast khi lượt chạy ≥ 60 giây; ô context cạnh ô nhập |
+| `claude/statusline.sh` | `~/.claude/statusline.sh` (symlink; bản cũ giữ ở `.bak-wskit`) | 2 dòng: model · thư mục · nhánh git `+staged ~sửa ?mới` · tên tài khoản; thanh context · cost · thời gian · `◷ 52m` (phút còn lại trước khi prompt cache nguội, 60m → 0m) · `5h 23%` `7d 41%` (hạn mức gói) · badge ponytail/caveman. Màu xanh/vàng/đỏ theo mức dùng. Cache và hạn mức chỉ hiện khi CLI cung cấp. Tự làm mới mỗi 30 giây (`refreshInterval`). Cần `jq`, `git` |
+| `claude/keybindings.json` | gộp vào `~/.claude/keybindings.json` | `alt+z` = hoàn tác trong ô nhập, `ctrl+y` bỏ phím mặc định (chọn model mới hơn) để mod dùng làm lại |
+| `claude/mods/tui-plus/` | cài qua marketplace `agent-workspace-kit` (đọc thẳng từ repo) | `ctrl+y` / `alt+y` làm lại; dải trên ô nhập (todo, file đã sửa, agent nền); `/panel` mở panel Session; `/redo`; toast khi lượt chạy ≥ 60 giây; ô context cạnh ô nhập |
 
 Sửa mod xong: `/reload-plugins` trong Claude Code, không cần cài lại. Kiểm tra: `claude plugin validate claude/mods/tui-plus`, `claude plugin test claude/mods/tui-plus`.
 
@@ -94,7 +94,8 @@ Giới hạn:
 - Chỉ dùng ký tự Unicode chuẩn (`⎇ █ ░ ✓ ◐ ○`), không cần Nerd Font, không emoji. Nếu font không có `⎇`, sửa trong `statusline.sh`.
 - Panel Session dựng sidebar bên cạnh transcript chỉ ở chế độ toàn màn hình; ở chế độ thường nó mở ngay trong luồng chat. Ô context cạnh ô nhập cũng chỉ có ở toàn màn hình.
 - Số dòng +/− của panel là số dòng trong `old_string`/`new_string` của các lần Edit/Write trong phiên, không phải `git diff`.
-- `ctrl+z` thành hoàn tác phụ thuộc terminal gửi byte phím cho ứng dụng (chế độ raw). Nếu vẫn bị tạm dừng tiến trình, dùng `/redo` và phím hoàn tác mặc định `ctrl+_`.
+- `ctrl+z` không dùng được cho hoàn tác: Claude Code tạm dừng tiến trình trước khi mod hay keybinding nhận phím. Vì vậy hoàn tác là `alt+z`. `ctrl+_` cũng không dùng được trên nhiều terminal.
+- Mod là phần mở rộng giao diện dùng tiếng Anh (lệnh, nhãn, toast), đúng quy ước của Claude Code.
 - Redo mất khi gõ thêm, và con trỏ về vị trí lúc trước khi hoàn tác.
 - Chưa làm toast "chờ duyệt quyền": mod API chưa có sự kiện cho việc này.
 
