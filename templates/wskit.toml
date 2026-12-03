@@ -13,6 +13,7 @@ allow = [
   "**/CONTRIBUTING.md",
   "**/CLAUDE.md",
   "**/CLAUDE.local.md",
+  "**/AGENTS.md",
   "**/docs/architecture/**",
   "**/docs/adr/**",
   "**/docs/runbooks/**",
@@ -27,4 +28,6 @@ ignore_dirs = [".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "
 dirs = [".workspace/secrets"]   # thêm thư mục khác nếu cần quét
 agent_env = "agent.env"         # nạp tự động vào mọi lệnh Bash của Claude
 min_length = 8                  # giá trị ngắn hơn không bị coi là secret
+# File tên nhạy cảm (.env.*) nhưng commit có chủ đích, đường dẫn tính từ repo
+allow_tracked = []
 public_keys = ["*_URL", "*_HOST", "*_PORT", "*_USER", "*_USERNAME", "*_EMAIL", "*_REGION"]

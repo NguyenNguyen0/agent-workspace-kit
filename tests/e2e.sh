@@ -42,7 +42,7 @@ wskit init >/dev/null
 SEC="$W/.workspace/secrets"
 check "mode multi" "grep -q 'mode = \"multi\"' .workspace/wskit.toml"
 check "kho secret 700" "test \$(stat -c %a $SEC) = 700"
-check "có notes/plans/scratch" "test -d .workspace/notes && test -d .workspace/plans && test -d .workspace/scratch"
+check "có notes/plans/assets/scratch" "test -d .workspace/notes && test -d .workspace/plans && test -d .workspace/assets && test -d .workspace/scratch"
 check "CLAUDE.md root có khối" "grep -q 'wskit:begin' CLAUDE.md && grep -q 'codementor-backend' CLAUDE.md"
 check "không tạo AGENTS.md" "test ! -e AGENTS.md"
 check "pre-commit + pre-push" "grep -q wskit codementor-backend/.git/hooks/pre-commit && grep -q wskit codementor-backend/.git/hooks/pre-push"
@@ -111,6 +111,9 @@ check "CLAUDE.local.md có khối" "grep -q 'wskit:begin' CLAUDE.local.md && tes
 check "file cá nhân bị ignore" "test -z \"\$(git status --porcelain)\""
 printf %s 'tok_live_abcdef123456' | wskit secret set CMS_TOKEN >/dev/null
 check "secret: hỏi khi ghi token vào config" "pre Write $S '{\"file_path\":\"$S/apps/client/next.config.js\",\"content\":\"tok_live_abcdef123456\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
+mkdir -p apps/client; echo NEXT_PUBLIC_X=1 > apps/client/.env.production; git add -f apps/client/.env.production; git commit -qm env --no-verify
+check "doctor báo .env.production bị track" "! wskit doctor"
+sed -i 's|^allow_tracked = \[\]|allow_tracked = ["apps/client/.env.production"]|' .workspace/wskit.toml
 check "doctor không lỗi" "wskit doctor"
 touch Dockerfile; git add Dockerfile; git commit -qm docker
 check "doctor nhắc .dockerignore thiếu .workspace" "wskit doctor | grep -q dockerignore"

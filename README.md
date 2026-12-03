@@ -16,6 +16,7 @@ Nguyên tắc: **lúc agent làm việc chỉ hỏi hoặc nhắc, chặn cứng
 │   ├── secrets/             # 700: agent.env (tự nạp), prod/*.env (source khi cần)
 │   ├── notes/               # ghi chú lâu dài: infra, debug, quyết định
 │   ├── plans/               # plan/spec của agent
+│   ├── assets/              # tài liệu đầu vào, dữ liệu mẫu, backup
 │   └── scratch/             # nháp
 ├── CLAUDE.md                # multi-repo: khối Workspace (root không phải git)
 ├── CLAUDE.local.md          # repo đơn/monorepo: khối Workspace (bị exclude)

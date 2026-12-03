@@ -39,7 +39,7 @@ MD_BEGIN, MD_END = "<!-- wskit:begin -->", "<!-- wskit:end -->"
 SH_BEGIN, SH_END = "# wskit:begin", "# wskit:end"
 SENSITIVE_NAMES = ["*.pem", "*.key", ".env", ".env.*", "*.env", "id_rsa*", "id_ed25519*"]
 SAFE_NAMES = ["*.example", "*.sample", "*.template"]
-WS_SUBDIRS = ["secrets/prod", "notes", "plans", "scratch"]
+WS_SUBDIRS = ["secrets/prod", "notes", "plans", "assets", "scratch"]
 EXCLUDE_LINES = [f"{WS_DIR}/", "CLAUDE.local.md", ".claude/settings.local.json"]
 GIT_HOOKS = {"pre-commit": "wskit precommit || exit 1", "pre-push": 'wskit prepush "$@" || exit 1'}
 
@@ -101,6 +101,16 @@ def perm(path: Path) -> int:
 
 def is_sensitive_name(name: str) -> bool:
     return match_any(name, SENSITIVE_NAMES) and not match_any(name, SAFE_NAMES)
+
+
+def is_sensitive(rel: str, allow: list[str]) -> bool:
+    """Tên file nhạy cảm và không nằm trong [secrets].allow_tracked (đường dẫn tính từ repo)."""
+    return is_sensitive_name(Path(rel).name) and not match_any(rel, allow)
+
+
+def allow_tracked(repo: Path) -> list[str]:
+    root = find_root(repo)
+    return list(load_config(root)["secrets"].get("allow_tracked", [])) if root else []
 
 
 def git(repo: Path, *args: str) -> str:
@@ -198,7 +208,7 @@ def cmd_init(a) -> int:
     steps: list[tuple[str, callable]] = []
     if not (root / CONFIG_NAME).exists() or a.force:
         steps.append((f"Tạo {CONFIG_NAME} (mode={mode})", lambda: write_config(root, name, mode, repos)))
-    steps.append((f"Tạo {WS_DIR}/{{secrets (700),notes,plans,scratch}}", lambda: make_ws_dirs(root, name)))
+    steps.append((f"Tạo {WS_DIR}/{{secrets (700),notes,plans,assets,scratch}}", lambda: make_ws_dirs(root, name)))
     steps.append((f"Ignore {WS_DIR}/ và file cá nhân trong .git/info/exclude (không đụng .gitignore chung)",
                   lambda: write_excludes(rps)))
     for repo in rps:
@@ -254,7 +264,7 @@ def cmd_migrate(a) -> int:
     old_store = secret_dirs(cfg, root)[0]
     old_scratch = root / cfg["markdown"].get("scratch_dir", ".scratch")
     tpl_allow = re.findall(r'^\s+"([^"]+)",', (TPL / "wskit.toml").read_text(), re.M)
-    allow_extra = [p for p in cfg["markdown"].get("allow", []) if p not in tpl_allow and p != "**/AGENTS.md" and not p.startswith(WS_DIR)]
+    allow_extra = [p for p in cfg["markdown"].get("allow", []) if p not in tpl_allow and not p.startswith(WS_DIR)]
     ws = root / WS_DIR
 
     def clean_settings_env():
@@ -466,7 +476,7 @@ def cmd_scan(a) -> int:
         repo_hits = 0
         for label, lst in (("tracked", files), ("untracked", untracked)):
             for rel in lst:
-                if is_sensitive_name(Path(rel).name):
+                if is_sensitive(rel, allow_tracked(repo)):
                     bad(f"{repo.name}/{rel}: file nhạy cảm ({label}), không nên nằm trong repo")
                     repo_hits += 1
                 text = read_text(repo / rel)
@@ -493,8 +503,8 @@ def cmd_scan(a) -> int:
 
 
 # ------------------------------------------------------------------ git hooks
-def push_findings(secrets: dict[str, str], added: str, names: list[str]) -> list[str]:
-    out = [f"File nhạy cảm: {n}" for n in names if is_sensitive_name(Path(n).name)]
+def push_findings(secrets: dict[str, str], added: str, names: list[str], allow: list[str]) -> list[str]:
+    out = [f"File nhạy cảm: {n}" for n in names if is_sensitive(n, allow)]
     out += [f"Có giá trị của {k}" for k in find_leaks(added, secrets)] if secrets else []
     return out
 
@@ -521,7 +531,7 @@ def cmd_precommit(a) -> int:
     staged = [p for p in run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
                              cwd=repo).stdout.split("\0") if p]
     for rel in staged:
-        if is_sensitive_name(Path(rel).name):
+        if is_sensitive(rel, allow_tracked(repo)):
             print(f"[wskit] Đang commit file nhạy cảm: {rel}", file=sys.stderr)
             failed = True
         if not secrets:
@@ -559,7 +569,7 @@ def cmd_prepush(a) -> int:
         patch = git(repo, "log", "-p", "--no-color", "--format=", *rng)
         added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
         names = git(repo, "log", "--name-only", "--diff-filter=A", "--format=", *rng).split()
-        for msg in push_findings(secrets, added, names):
+        for msg in push_findings(secrets, added, names, allow_tracked(repo)):
             print(f"[wskit] {parts[0]}: {msg}", file=sys.stderr)
             failed = True
     if failed:
@@ -635,7 +645,7 @@ def cmd_doctor(a) -> int:
                 (warn if hp else bad)(f"{repo.name}: chưa có {name} wskit" + (f" (hooksPath={hp})" if hp else ""))
                 errors += 0 if hp else 1
         files = git(repo, "ls-files").splitlines()
-        tracked = [p for p in files if is_sensitive_name(Path(p).name)]
+        tracked = [p for p in files if is_sensitive(p, allow_tracked(repo))]
         if tracked:
             bad(f"{repo.name}: file nhạy cảm đang được track: {', '.join(tracked[:5])}"); errors += 1
         # Kho secret nằm trong repo: `docker build .` hay rsync cả thư mục sẽ kéo theo nó.
