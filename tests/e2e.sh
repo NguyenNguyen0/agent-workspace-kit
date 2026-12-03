@@ -112,6 +112,10 @@ check "file cá nhân bị ignore" "test -z \"\$(git status --porcelain)\""
 printf %s 'tok_live_abcdef123456' | wskit secret set CMS_TOKEN >/dev/null
 check "secret: hỏi khi ghi token vào config" "pre Write $S '{\"file_path\":\"$S/apps/client/next.config.js\",\"content\":\"tok_live_abcdef123456\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
 check "doctor không lỗi" "wskit doctor"
+touch Dockerfile; git add Dockerfile; git commit -qm docker
+check "doctor nhắc .dockerignore thiếu .workspace" "wskit doctor | grep -q dockerignore"
+echo .workspace > .dockerignore
+check "doctor hết nhắc khi đã ignore" "! wskit doctor | grep -q dockerignore"
 
 echo "== migrate bố cục cũ"
 L="$T/legacy"; mkdir -p "$L/.secrets/prod" "$L/.scratch" "$L/.claude"; cd "$L"; git init -q

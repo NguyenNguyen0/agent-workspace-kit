@@ -80,7 +80,7 @@ Repo dùng husky/lefthook (`core.hooksPath`): thêm `wskit precommit` và `wskit
 
 - Hook là lưới an toàn, không phải sandbox. Lớp git mới là chốt chặn.
 - Secret Claude đã đọc nằm trong transcript (`~/.claude/projects/`) và đã gửi lên API. Vì vậy mặc định là hỏi.
-- Trong repo đơn, kho secret nằm trong working tree (bị exclude). Cẩn thận với `docker build .` không có `.dockerignore`, `rsync` cả thư mục khi deploy.
+- Trong repo đơn, kho secret nằm trong working tree (bị exclude). Thêm `.workspace` vào `.dockerignore` (`wskit doctor` nhắc khi repo có Dockerfile) và loại trừ nó khi `rsync` cả thư mục lúc deploy.
 - `agent.env` được `source` bằng shell: giá trị có ký tự đặc biệt phải bọc `'...'` (`wskit secret set` tự làm).
 - Kho secret không theo repo khi clone. Backup bằng mã hoá (`age`, KeePassXC), không sync plaintext.
 

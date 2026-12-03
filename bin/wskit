@@ -634,9 +634,15 @@ def cmd_doctor(a) -> int:
             else:
                 (warn if hp else bad)(f"{repo.name}: chưa có {name} wskit" + (f" (hooksPath={hp})" if hp else ""))
                 errors += 0 if hp else 1
-        tracked = [p for p in git(repo, "ls-files").splitlines() if is_sensitive_name(Path(p).name)]
+        files = git(repo, "ls-files").splitlines()
+        tracked = [p for p in files if is_sensitive_name(Path(p).name)]
         if tracked:
             bad(f"{repo.name}: file nhạy cảm đang được track: {', '.join(tracked[:5])}"); errors += 1
+        # Kho secret nằm trong repo: `docker build .` hay rsync cả thư mục sẽ kéo theo nó.
+        if is_within(root / WS_DIR, repo) and any(Path(f).name.startswith("Dockerfile") for f in files):
+            di = repo / ".dockerignore"
+            if not di.exists() or not re.search(rf"^/?{re.escape(WS_DIR)}/?$", di.read_text(), re.M):
+                warn(f"{repo.name}: có Dockerfile nhưng .dockerignore chưa có `{WS_DIR}` (kho secret có thể vào image)")
 
     if not (root / ".git").exists():
         loose = [p.name for p in root.iterdir() if p.is_file() and is_sensitive_name(p.name)]
