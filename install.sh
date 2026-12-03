@@ -9,7 +9,7 @@ python3 - <<'PY' || { echo "Cần Python >= 3.11 (tomllib)"; exit 1; }
 import sys; assert sys.version_info >= (3, 11)
 PY
 
-chmod +x "$KIT/bin/wskit" "$KIT/hooks/claude/"*.py "$KIT/hooks/git/pre-commit"
+chmod +x "$KIT/bin/wskit" "$KIT/hooks/claude/"*.py "$KIT/hooks/git/"*
 "$KIT/bin/wskit" install-global "$@"
 
 case ":$PATH:" in

@@ -7,104 +7,147 @@ export HOME="$T/home"; mkdir -p "$HOME/.codex"
 export PATH="$HOME/.local/bin:$PATH"
 git config --global user.email t@t; git config --global user.name t; git config --global init.defaultBranch main
 PASS=0; FAIL=0
-check() { if eval "$2" >/dev/null 2>&1; then echo "  PASS $1"; PASS=$((PASS+1)); else echo "  FAIL $1"; FAIL=$((FAIL+1)); fi; }
+check() { if out=$(eval "$2" 2>&1); then echo "  PASS $1"; PASS=$((PASS+1)); else echo "  FAIL $1"; [ -n "${VERBOSE:-}" ] && echo "$out" | sed 's/^/       /'; FAIL=$((FAIL+1)); fi; }
 hook() { echo "$2" | python3 "$KIT/hooks/claude/$1"; }
-denied() { hook "$1" "$2" | grep -q '"deny"'; }
+asks() { hook "$1" "$2" | grep -q '"ask"'; }
+silent() { test -z "$(hook "$1" "$2")"; }
+# pre(tool, cwd, tool_input_json) / post(...) cho guard_secrets, session cố định "s1"
+pre()  { echo "{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s1\",\"tool_name\":\"$1\",\"cwd\":\"$2\",\"tool_input\":$3}"; }
+post() { echo "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"s1\",\"tool_name\":\"$1\",\"cwd\":\"$2\",\"tool_input\":$3}"; }
 
 echo "== install-global"
+echo '<!-- wskit:begin -->
+old codex rule
+<!-- wskit:end -->' > "$HOME/.codex/AGENTS.md"
 "$KIT/install.sh" >/dev/null
 check "wskit trên PATH" "command -v wskit"
-check "hook đăng ký" "grep -q guard_secrets.py $HOME/.claude/settings.json"
+check "4 hook đăng ký" "test \$(grep -c 'hooks/claude/' $HOME/.claude/settings.json) -eq 4"
+check "hook SessionStart" "grep -q session_env.py $HOME/.claude/settings.json"
 check "rule import" "grep -q '@$KIT/rules/agent-workspace.md' $HOME/.claude/CLAUDE.md"
-check "rule Codex" "grep -q 'Quy tắc chung' $HOME/.codex/AGENTS.md"
-check "skill symlink" "test -L $HOME/.claude/skills/wskit-hygiene"
-check "global gitignore" "grep -q CLAUDE.local.md $HOME/.config/git/ignore"
+check "gỡ rule Codex cũ" "! grep -q 'old codex rule' $HOME/.codex/AGENTS.md"
+check "skill sync-secrets" "test -L $HOME/.claude/skills/wskit-sync-secrets"
+check "global gitignore .workspace/" "grep -q '^.workspace/' $HOME/.config/git/ignore"
+ln -s "$KIT/skills/khong-con" "$HOME/.claude/skills/wskit-secrets"
 "$KIT/install.sh" >/dev/null
 check "cài lại không nhân đôi hook" "test \$(grep -c guard_md.py $HOME/.claude/settings.json) -eq 1"
+check "dọn symlink skill hỏng" "test ! -L $HOME/.claude/skills/wskit-secrets"
+CMD=$(python3 -c "import json;print(json.load(open('$HOME/.claude/settings.json'))['hooks']['PreToolUse'][0]['hooks'][0]['command'])")
+check "hook thiếu file không chặn (exit 0)" "echo '{}' | bash -c '${CMD//guard_md.py/khong-co.py}'"
 
 echo "== multi-repo"
 W="$T/codementor"; mkdir -p "$W"; cd "$W"
 for r in codementor-backend codementor-frontend; do mkdir $r; git -C $r init -q; echo x > $r/a.txt; git -C $r add .; git -C $r commit -qm init; done
-touch codementor-ec2.pem .env.backend.prod
+touch codementor-ec2.pem
 wskit init >/dev/null
-check "mode multi" "grep -q 'mode = \"multi\"' .wskit.toml"
-check "kho .secrets 700" "test \$(stat -c %a .secrets) = 700"
+SEC="$W/.workspace/secrets"
+check "mode multi" "grep -q 'mode = \"multi\"' .workspace/wskit.toml"
+check "kho secret 700" "test \$(stat -c %a $SEC) = 700"
+check "có notes/plans/scratch" "test -d .workspace/notes && test -d .workspace/plans && test -d .workspace/scratch"
 check "CLAUDE.md root có khối" "grep -q 'wskit:begin' CLAUDE.md && grep -q 'codementor-backend' CLAUDE.md"
-check "AGENTS.md root có khối" "grep -q 'wskit:begin' AGENTS.md"
-check "pre-commit đã cài" "grep -q wskit codementor-backend/.git/hooks/pre-commit"
-cat > .secrets/agent.env <<'E'
-APP_API_BASE_URL=http://localhost:3000
-TEST_ADMIN_USER=claude-admin@test.local
-TEST_ADMIN_PASS=Sup3r-S3cret-Pass!
-E
-echo 'AWS_SECRET=prod-xyz-123456789' > .secrets/prod/backend.env.prod
-wskit sync >/dev/null
-check "settings.local.json có env" "grep -q TEST_ADMIN_PASS .claude/settings.local.json"
-check "CLAUDE.md chỉ có tên biến" "grep -q 'TEST_ADMIN_PASS' CLAUDE.md && ! grep -q 'Sup3r' CLAUDE.md"
-check "CLAUDE.md liệt kê file prod" "grep -q 'prod/backend.env.prod' CLAUDE.md"
+check "không tạo AGENTS.md" "test ! -e AGENTS.md"
+check "pre-commit + pre-push" "grep -q wskit codementor-backend/.git/hooks/pre-commit && grep -q wskit codementor-backend/.git/hooks/pre-push"
+printf %s 'Sup3r-S3cret-Pass!' | wskit secret set TEST_ADMIN_PASS >/dev/null
+printf %s "it's-prod-xyz-123456789" | wskit secret set AWS_SECRET --file prod/backend.env >/dev/null
+check "secret set ghi agent.env 600" "grep -q '^TEST_ADMIN_PASS=' $SEC/agent.env && test \$(stat -c %a $SEC/agent.env) = 600"
+check "secret set giữ giá trị có dấu nháy" "bash -c 'source $SEC/prod/backend.env && test \"\$AWS_SECRET\" = \"it'\\''s-prod-xyz-123456789\"'"
+printf %s 'N3w-S3cret-Pass!' | wskit secret set TEST_ADMIN_PASS >/dev/null
+check "secret set ghi đè, không nhân đôi" "test \$(grep -c '^TEST_ADMIN_PASS=' $SEC/agent.env) -eq 1"
+check "secret list chỉ có tên" "wskit secret list | grep -q AWS_SECRET && ! wskit secret list | grep -q prod-xyz"
+check "CLAUDE.md chỉ có tên biến" "grep -q 'TEST_ADMIN_PASS' CLAUDE.md && ! grep -q 'N3w' CLAUDE.md && grep -q 'prod/backend.env' CLAUDE.md"
+ENVF="$T/claude-env"; : > "$ENVF"
+echo "{\"cwd\":\"$W\"}" | CLAUDE_ENV_FILE="$ENVF" python3 "$KIT/hooks/claude/session_env.py"
+check "SessionStart nạp agent.env" "bash -c 'source $ENVF && test \"\$TEST_ADMIN_PASS\" = N3w-S3cret-Pass!'"
+printf %s 'tok-added-later-123' | wskit secret set LATE_TOKEN >/dev/null
+check "biến thêm giữa phiên có ngay" "bash -c 'source $ENVF && test -n \"\$LATE_TOKEN\"'"
 
 B="$W/codementor-backend"
-check "md: chặn tạo plan ở root repo" "denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/PLAN-auth.md\",\"content\":\"x\"}}'"
-check "md: chặn tạo ở root workspace" "denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":\"$W/deploy-notes.md\"}}'"
-check "md: cho phép docs/adr" "! denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/docs/adr/0001-kafka.md\"}}'"
-check "md: cho phép .scratch" "! denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":\"$W/.scratch/2026-10-29-x.md\"}}'"
-check "md: cho phép README con" "! denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/apps/x/README.md\"}}'"
+check "md: hỏi khi tạo plan ở root repo" "asks guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/PLAN-auth.md\"}}'"
+check "md: không chặn cứng" "! hook guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/PLAN-auth.md\"}}' | grep -q deny"
+check "md: cho phép .workspace/plans" "silent guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":\"$W/.workspace/plans/x.md\"}}'"
+check "md: cho phép docs/adr" "silent guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/docs/adr/0001-kafka.md\"}}'"
 echo old > "$B/OLD.md"
-check "md: sửa file .md có sẵn vẫn được" "! denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/OLD.md\"}}'"
-check "md: ngoài workspace không can thiệp" "! denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"/tmp\",\"tool_input\":{\"file_path\":\"/tmp/x.md\"}}'"
+check "md: sửa file .md có sẵn" "silent guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/OLD.md\"}}'"
+check "md: ngoài workspace không can thiệp" "silent guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"/tmp\",\"tool_input\":{\"file_path\":\"/tmp/x.md\"}}'"
 
-check "secret: chặn ghi giá trị vào test" "denied guard_secrets.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/test/login.spec.ts\",\"content\":\"pass: Sup3r-S3cret-Pass!\"}}'"
-check "secret: chặn Edit chứa secret prod" "denied guard_secrets.py '{\"tool_name\":\"Edit\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/a.txt\",\"old_string\":\"x\",\"new_string\":\"k=prod-xyz-123456789\"}}'"
-check "secret: cho phép tên biến" "! denied guard_secrets.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/t.ts\",\"content\":\"process.env.TEST_ADMIN_PASS\"}}'"
-check "secret: username công khai không bị chặn" "! denied guard_secrets.py '{\"tool_name\":\"Write\",\"cwd\":\"$B\",\"tool_input\":{\"file_path\":\"$B/t.ts\",\"content\":\"claude-admin@test.local\"}}'"
-check "secret: cho phép ghi vào kho" "! denied guard_secrets.py '{\"tool_name\":\"Write\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":\"$W/.secrets/agent.env\",\"content\":\"Sup3r-S3cret-Pass!\"}}'"
-check "secret: cho phép Read kho" "! denied guard_secrets.py '{\"tool_name\":\"Read\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":\"$W/.secrets/agent.env\"}}'"
-check "secret: cho phép Read file trong agent_readable" "! denied guard_secrets.py '{\"tool_name\":\"Read\",\"cwd\":\"$W\",\"tool_input\":{\"file_path\":\"$W/.secrets/connect.txt\"}}'"
-check "secret: cho phép cat kho" "! denied guard_secrets.py '{\"tool_name\":\"Bash\",\"cwd\":\"$B\",\"tool_input\":{\"command\":\"cat ../.secrets/prod/backend.env.prod\"}}'"
-check "secret: source rồi pipe tail được" "! denied guard_secrets.py '{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"source .secrets/agent.env && npx wrangler whoami 2>&1 | tail -5\"}}'"
-check "secret: source rồi curl tải dump được" "! denied guard_secrets.py '{\"tool_name\":\"Bash\",\"cwd\":\"$W\",\"tool_input\":{\"command\":\"source .secrets/agent.env && curl -sSo .scratch/dump.sql https://x\"}}'"
-check "secret: chặn echo biến" "denied guard_secrets.py '{\"tool_name\":\"Bash\",\"cwd\":\"$B\",\"tool_input\":{\"command\":\"echo \$TEST_ADMIN_PASS\"}}'"
-check "secret: chặn printenv" "denied guard_secrets.py '{\"tool_name\":\"Bash\",\"cwd\":\"$B\",\"tool_input\":{\"command\":\"printenv | sort\"}}'"
-check "secret: cho phép source + dùng biến" "! denied guard_secrets.py '{\"tool_name\":\"Bash\",\"cwd\":\"$B\",\"tool_input\":{\"command\":\"source ../.secrets/prod/backend.env.prod && aws s3 ls\"}}'"
-check "secret: cho phép curl dùng biến" "! denied guard_secrets.py '{\"tool_name\":\"Bash\",\"cwd\":\"$B\",\"tool_input\":{\"command\":\"curl -u \\\"\$TEST_ADMIN_USER:\$TEST_ADMIN_PASS\\\" \$APP_API_BASE_URL/me\"}}'"
+READ_ENV="{\"file_path\":\"$SEC/agent.env\"}"
+check "secret: hỏi khi Read kho" "pre Read $W '$READ_ENV' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
+post Read "$W" "$READ_ENV" | python3 "$KIT/hooks/claude/guard_secrets.py"
+check "secret: đã đồng ý thì không hỏi lại trong phiên" "test -z \"\$(pre Read $W '$READ_ENV' | python3 $KIT/hooks/claude/guard_secrets.py)\""
+check "secret: file khác vẫn hỏi" "pre Read $W '{\"file_path\":\"$SEC/prod/backend.env\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q PRODUCTION"
+check "secret: phiên khác vẫn hỏi" "pre Read $W '$READ_ENV' | sed s/s1/s2/ | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
+check "secret: Read README kho không hỏi" "test -z \"\$(pre Read $W '{\"file_path\":\"$SEC/README.md\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
+check "secret: hỏi khi cat file prod" "pre Bash $B '{\"command\":\"cat ../.workspace/secrets/prod/backend.env\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
+check "secret: cat file đã đồng ý không hỏi" "test -z \"\$(pre Bash $W '{\"command\":\"cat .workspace/secrets/agent.env\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
+check "secret: source + dùng biến không hỏi" "test -z \"\$(pre Bash $B '{\"command\":\"source ../.workspace/secrets/prod/backend.env && aws s3 ls | tail -5\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
+check "secret: echo/printenv không chặn" "test -z \"\$(pre Bash $B '{\"command\":\"printenv | sort; echo \$TEST_ADMIN_PASS\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
+check "secret: hỏi khi ghi giá trị vào test" "pre Write $B '{\"file_path\":\"$B/test/login.spec.ts\",\"content\":\"pass: N3w-S3cret-Pass!\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
+check "secret: tên biến không hỏi" "test -z \"\$(pre Write $B '{\"file_path\":\"$B/t.ts\",\"content\":\"process.env.TEST_ADMIN_PASS\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
+check "secret: ghi vào kho không hỏi" "test -z \"\$(pre Write $W '{\"file_path\":\"$SEC/agent.env\",\"content\":\"N3w-S3cret-Pass!\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
 
 check "scan sạch" "wskit scan"
-echo 'const p = "Sup3r-S3cret-Pass!"' > "$B/leak.ts"
-check "scan phát hiện rò rỉ (untracked)" "! wskit scan"
+echo 'const p = "N3w-S3cret-Pass!"' > "$B/leak.ts"
+check "scan phát hiện rò rỉ" "! wskit scan"
 git -C "$B" add leak.ts
 check "pre-commit chặn commit" "! git -C $B commit -qm leak"
-git -C "$B" reset -q leak.ts; rm "$B/leak.ts"
-check "pre-commit cho commit sạch" "echo y >> $B/a.txt && git -C $B commit -qam ok"
+git -C "$B" commit -qm leak --no-verify
+R="$T/remote.git"; git init -q --bare "$R"; git -C "$B" remote add origin "$R"
+check "pre-push chặn push có secret" "! git -C $B push -q origin main"
+git -C "$B" reset -q --hard HEAD~1
+check "pre-push cho push sạch" "git -C $B push -q origin main"
+echo y >> "$B/a.txt"; git -C "$B" commit -qam ok
+check "pre-push nhánh đã có trên remote" "git -C $B push -q origin main"
 echo "# plan" > "$B/docs-plan-x.md"
 check "wskit md liệt kê plan" "wskit md | grep -q docs-plan-x.md"
-check "wskit md --json" "wskit md --json | python3 -c 'import json,sys; assert json.load(sys.stdin)'"
 wskit doctor > "$T/doc.txt" 2>&1
 check "doctor cảnh báo .pem rời ở root" "grep -q codementor-ec2.pem $T/doc.txt"
 check "kho secret không bị git thấy" "test -z \"\$(git -C $B status --porcelain --ignored | grep secrets)\""
 
-echo "== repo đơn / monorepo"
+echo "== repo đơn"
 S="$T/wgi-website"; mkdir -p "$S/apps/client"; cd "$S"; git init -q
 echo "{}" > package.json; git add .; git commit -qm init
 wskit init --name wgi-website >/dev/null
-SEC="$HOME/.config/dev-secrets/wgi-website"
-check "mode single" "grep -q 'mode = \"single\"' .wskit.toml"
-check "kho secret ngoài repo" "test -d $SEC && test \$(stat -c %a $SEC) = 700"
-check "CLAUDE.local.md có khối" "grep -q 'wskit:begin' CLAUDE.local.md"
-check "không tạo CLAUDE.md commit được" "test ! -e CLAUDE.md"
+check "mode single, kho trong .workspace" "grep -q 'mode = \"single\"' .workspace/wskit.toml && test -d .workspace/secrets"
+check "CLAUDE.local.md có khối" "grep -q 'wskit:begin' CLAUDE.local.md && test ! -e CLAUDE.md"
 check "file cá nhân bị ignore" "test -z \"\$(git status --porcelain)\""
-check ".wskit.toml trong exclude" "grep -q wskit.toml .git/info/exclude"
-echo 'CMS_TOKEN=tok_live_abcdef123456' >> "$SEC/agent.env"; wskit sync >/dev/null
-check "md: chặn SUMMARY.md trong app" "denied guard_md.py '{\"tool_name\":\"Write\",\"cwd\":\"$S\",\"tool_input\":{\"file_path\":\"$S/apps/client/SUMMARY.md\"}}'"
-check "secret: chặn token vào config" "denied guard_secrets.py '{\"tool_name\":\"Write\",\"cwd\":\"$S\",\"tool_input\":{\"file_path\":\"$S/apps/client/next.config.js\",\"content\":\"tok_live_abcdef123456\"}}'"
-check "secret: cho phép Read kho ngoài repo" "! denied guard_secrets.py '{\"tool_name\":\"Read\",\"cwd\":\"$S\",\"tool_input\":{\"file_path\":\"$SEC/agent.env\"}}'"
+printf %s 'tok_live_abcdef123456' | wskit secret set CMS_TOKEN >/dev/null
+check "secret: hỏi khi ghi token vào config" "pre Write $S '{\"file_path\":\"$S/apps/client/next.config.js\",\"content\":\"tok_live_abcdef123456\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
 check "doctor không lỗi" "wskit doctor"
-touch "$S/.env"
-check ".env bị global ignore" "git check-ignore -q .env"
+
+echo "== migrate bố cục cũ"
+L="$T/legacy"; mkdir -p "$L/.secrets/prod" "$L/.scratch" "$L/.claude"; cd "$L"; git init -q
+echo x > a; git add .; git commit -qm init
+cat > .wskit.toml <<'E'
+[workspace]
+name = "legacy"
+mode = "single"
+repos = []
+[markdown]
+scratch_dir = ".scratch"
+allow = ["**/README.md", "content/**"]
+[secrets]
+dirs = [".secrets"]
+agent_env = "agent.env"
+E
+echo 'OLD_PASS=0ld-S3cret-Pass' > .secrets/agent.env
+echo 'DB=prod-db-pass-123' > .secrets/prod/db.env
+echo '# note' > .scratch/n.md
+echo "OLD_PASS" > .secrets/.wskit-synced-keys
+echo '{"env":{"OLD_PASS":"0ld-S3cret-Pass","KEEP":"1"},"permissions":{}}' > .claude/settings.local.json
+printf '# wskit:begin\n.scratch/\n.wskit.toml\n.secrets/\n# wskit:end\n' >> .git/info/exclude
+check "doctor báo bố cục cũ" "! wskit doctor"
+wskit migrate >/dev/null
+check "config chuyển vào .workspace" "test -f .workspace/wskit.toml && test ! -e .wskit.toml"
+check "giữ allowlist riêng" "grep -q 'content/\*\*' .workspace/wskit.toml"
+check "kho chuyển sang .workspace/secrets" "grep -q 0ld-S3cret .workspace/secrets/agent.env && test -f .workspace/secrets/prod/db.env && test ! -e .secrets"
+check "scratch chuyển" "test -f .workspace/scratch/n.md && test ! -e .scratch"
+check "gỡ env đã chép khỏi settings.local" "! grep -q 0ld-S3cret .claude/settings.local.json && grep -q KEEP .claude/settings.local.json"
+check "exclude mới" "grep -q '^.workspace/' .git/info/exclude"
+check "doctor không lỗi sau migrate" "wskit doctor > $T/doc2.txt && ! grep -q 'rộng hơn 600' $T/doc2.txt"
 
 echo "== gỡ cài đặt"
 "$KIT/install.sh" --uninstall >/dev/null
-check "gỡ hook" "! grep -q guard_ $HOME/.claude/settings.json"
-check "gỡ symlink" "test ! -e $HOME/.local/bin/wskit"
+check "gỡ hook" "! grep -q hooks/claude $HOME/.claude/settings.json"
+check "gỡ symlink" "test ! -e $HOME/.local/bin/wskit && test ! -e $HOME/.claude/skills/wskit-sync-secrets"
 
 echo; echo "Kết quả: $PASS pass, $FAIL fail"
 [ "$FAIL" -eq 0 ]

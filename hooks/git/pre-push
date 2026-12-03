@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+# wskit pre-push: quét secret trong các commit sắp đẩy lên remote.
+if command -v wskit >/dev/null 2>&1; then
+  exec wskit prepush "$@"
+fi
+echo "[wskit] Không tìm thấy lệnh wskit trong PATH, bỏ qua kiểm tra secret." >&2
+exit 0

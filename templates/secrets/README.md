@@ -1,11 +1,9 @@
 # Kho secret của workspace {{name}}
 
-Thư mục này nằm ngoài mọi git repo và có quyền 700. Không commit, không sync plaintext lên cloud.
+Quyền 700, nằm trong `.workspace/` (bị git ignore). Không sync plaintext lên cloud.
 
-| File | Dùng cho | Claude truy cập thế nào |
-|---|---|---|
-| `agent.env` | Tài khoản test, URL API, token dev cho agent | `wskit sync` nạp vào `.claude/settings.local.json` → có sẵn trong mọi lệnh Bash |
-| `prod/*.env` | Secret production | Không tự nạp. Chỉ `source prod/x.env && <lệnh>` khi bạn cho phép |
+- `agent.env`: biến Claude dùng tự động (hook SessionStart nạp vào mọi lệnh Bash).
+- `prod/*.env`: secret production, không tự nạp; `source prod/x.env && <lệnh>` khi cần.
 
-Sau khi sửa `agent.env`, chạy `wskit sync` để cập nhật env và danh sách biến trong CLAUDE.md.
-Lộ secret: rotate (đổi mật khẩu/tạo key mới) trước, dọn lịch sử git sau.
+Thêm/sửa: `printf %s 'giá-trị' | wskit secret set KEY [--file prod/x.env]`. Liệt kê: `wskit secret list`.
+Lộ secret: rotate trước, dọn lịch sử git sau.

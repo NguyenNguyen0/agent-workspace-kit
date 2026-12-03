@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""wskit - giữ workspace của agent gọn gàng và giữ secret ngoài git.
+"""wskit - workspace gọn cho agent, secret không lọt lên git.
 
 Lệnh:
   install-global   Cài rule, skill, hook Claude Code, global gitignore (một lần mỗi máy)
   init             Áp quy trình cho một workspace (repo đơn, monorepo, multi-repo)
-  sync             Nạp agent.env vào .claude/settings.local.json, cập nhật khối Workspace trong CLAUDE.md
+  migrate          Chuyển workspace bố cục cũ (.wskit.toml, .secrets, .scratch) sang .workspace/
+  secret           set: lưu secret vào kho (giá trị qua stdin) | list: liệt kê tên biến
+  sync             Cập nhật khối Workspace trong CLAUDE.md / CLAUDE.local.md
   md               Liệt kê file Markdown nằm ngoài allowlist
   scan             Quét giá trị secret trong file của mọi repo (+ gitleaks nếu có)
   precommit        Dùng trong git pre-commit hook
+  prepush          Dùng trong git pre-push hook
   doctor           Kiểm tra cấu hình
 """
 from __future__ import annotations
@@ -15,6 +18,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import shutil
 import stat
 import sys
@@ -24,9 +29,9 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT / "lib"))
 from wskit_core import (  # noqa: E402
-    CONFIG_NAME, collect_secrets, find_leaks, find_root, git_root_of, is_within,
-    iter_markdown, load_config, match_any, md_allowlist, parse_env, run,
-    secret_dirs, secret_files, settings_local_path, workspace_repos,
+    CONFIG_NAME, LEGACY_CONFIG, WS_DIR, collect_secrets, find_leaks, find_root, git_root_of,
+    is_legacy, is_within, iter_markdown, load_config, match_any, md_allowlist, parse_env,
+    run, secret_dirs, secret_files, workspace_repos,
 )
 
 TPL = KIT / "templates"
@@ -34,6 +39,9 @@ MD_BEGIN, MD_END = "<!-- wskit:begin -->", "<!-- wskit:end -->"
 SH_BEGIN, SH_END = "# wskit:begin", "# wskit:end"
 SENSITIVE_NAMES = ["*.pem", "*.key", ".env", ".env.*", "*.env", "id_rsa*", "id_ed25519*"]
 SAFE_NAMES = ["*.example", "*.sample", "*.template"]
+WS_SUBDIRS = ["secrets/prod", "notes", "plans", "scratch"]
+EXCLUDE_LINES = [f"{WS_DIR}/", "CLAUDE.local.md", ".claude/settings.local.json"]
+GIT_HOOKS = {"pre-commit": "wskit precommit || exit 1", "pre-push": 'wskit prepush "$@" || exit 1'}
 
 _tty = sys.stdout.isatty()
 def _c(code: str, s: str) -> str:
@@ -123,60 +131,80 @@ def detect_mode(root: Path) -> str | None:
     return None
 
 
+def repo_paths(root: Path, mode: str, repos: list[str]) -> list[Path]:
+    return [root] if mode == "single" else [root / r for r in repos]
+
+
+def make_ws_dirs(root: Path, name: str) -> Path:
+    ws = root / WS_DIR
+    for sub in WS_SUBDIRS:
+        (ws / sub).mkdir(parents=True, exist_ok=True)
+    chmod(ws / "secrets", 0o700); chmod(ws / "secrets/prod", 0o700)
+    readme = ws / "secrets/README.md"
+    if not readme.exists():
+        readme.write_text(render((TPL / "secrets/README.md").read_text(), name=name))
+    env = ws / "secrets/agent.env"
+    if not env.exists():
+        shutil.copy(TPL / "secrets/agent.env", env)
+    chmod(env, 0o600)
+    return ws
+
+
+def write_excludes(repos: list[Path]) -> None:
+    for repo in repos:
+        upsert_block(repo / ".git/info/exclude", "\n".join(EXCLUDE_LINES), SH_BEGIN, SH_END)
+
+
+def install_git_hooks(repo: Path) -> None:
+    hooks_path = git(repo, "config", "--get", "core.hooksPath").strip()
+    if hooks_path:
+        warn(f"{repo.name}: dùng core.hooksPath={hooks_path} (husky/lefthook?). "
+             "Thêm `wskit precommit` và `wskit prepush` vào hook của công cụ đó.")
+        return
+    for name, line in GIT_HOOKS.items():
+        hook = repo / ".git/hooks" / name
+        if hook.exists() and "wskit" not in hook.read_text():
+            upsert_block(hook, line, SH_BEGIN, SH_END)
+        else:
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            hook.write_text((KIT / "hooks/git" / name).read_text())
+        hook.chmod(0o755)
+
+
+def write_config(root: Path, name: str, mode: str, repos: list[str], allow_extra: list[str] = ()) -> None:
+    extra = "".join(f'  "{p}",\n' for p in allow_extra)
+    text = render((TPL / "wskit.toml").read_text(), name=name, mode=mode, repos=json.dumps(repos))
+    text = text.replace("  # {{allow_extra}}\n", extra)
+    (root / CONFIG_NAME).parent.mkdir(parents=True, exist_ok=True)
+    (root / CONFIG_NAME).write_text(text)
+
+
 # ------------------------------------------------------------------ init
 def cmd_init(a) -> int:
     root = Path(a.path).expanduser().resolve()
+    if (root / LEGACY_CONFIG).exists() and not (root / CONFIG_NAME).exists():
+        print("Workspace đang dùng bố cục cũ. Chạy `wskit migrate`.", file=sys.stderr)
+        return 2
     mode = a.mode or detect_mode(root)
     if not mode:
         print("Thư mục này không phải git repo và không có repo con. `git init` trước rồi chạy lại.",
               file=sys.stderr)
         return 2
     name = a.name or root.name
-    if mode == "multi":
-        repos = a.repos.split(",") if a.repos else sorted(
-            d.name for d in root.iterdir() if d.is_dir() and (d / ".git").exists())
-        secrets_rel = ".secrets"
-    else:
-        repos = []
-        secrets_rel = f"~/.config/dev-secrets/{name}"
-    secrets_dir = Path(os.path.expanduser(secrets_rel))
-    secrets_dir = secrets_dir if secrets_dir.is_absolute() else root / secrets_dir
-    repo_paths = [root] if mode == "single" else [root / r for r in repos]
+    repos = [] if mode == "single" else (a.repos.split(",") if a.repos else sorted(
+        d.name for d in root.iterdir() if d.is_dir() and (d / ".git").exists()))
+    rps = repo_paths(root, mode, repos)
 
     steps: list[tuple[str, callable]] = []
-    cfg_path = root / CONFIG_NAME
-
-    def write_cfg():
-        cfg_path.write_text(render((TPL / "wskit.toml").read_text(), name=name, mode=mode,
-                                   repos=json.dumps(repos), secrets_dir=secrets_rel))
-    if not cfg_path.exists() or a.force:
-        steps.append((f"Tạo {CONFIG_NAME} (mode={mode})", write_cfg))
-
-    def make_secrets():
-        for d in (secrets_dir, secrets_dir / "prod"):
-            d.mkdir(parents=True, exist_ok=True)
-            chmod(d, 0o700)
-        readme = secrets_dir / "README.md"
-        if not readme.exists():
-            readme.write_text(render((TPL / "secrets/README.md").read_text(), name=name))
-        env = secrets_dir / "agent.env"
-        if not env.exists():
-            shutil.copy(TPL / "secrets/agent.env", env)
-        chmod(env, 0o600)
-    steps.append((f"Kho secret {secrets_dir} (700) + agent.env mẫu (600)", make_secrets))
-    steps.append((f"Thư mục nháp {root / '.scratch'}", lambda: (root / ".scratch").mkdir(exist_ok=True)))
-
-    def excludes():
-        for repo in repo_paths:
-            lines = [".scratch/", "CLAUDE.local.md", ".claude/settings.local.json", ".secrets/"]
-            if mode == "single" and not a.commit_config:
-                lines.append(CONFIG_NAME)
-            upsert_block(repo / ".git/info/exclude", "\n".join(lines), SH_BEGIN, SH_END)
-    steps.append(("Thêm file cá nhân vào .git/info/exclude của từng repo (không đụng .gitignore chung)", excludes))
-
-    for repo in repo_paths:
-        steps.append((f"Cài git pre-commit cho {repo.name}", lambda r=repo: install_git_hook(r)))
-    steps.append(("Đồng bộ env cho Claude và khối Workspace trong CLAUDE.md/AGENTS.md", lambda: do_sync(root)))
+    if not (root / CONFIG_NAME).exists() or a.force:
+        steps.append((f"Tạo {CONFIG_NAME} (mode={mode})", lambda: write_config(root, name, mode, repos)))
+    steps.append((f"Tạo {WS_DIR}/{{secrets (700),notes,plans,scratch}}", lambda: make_ws_dirs(root, name)))
+    steps.append((f"Ignore {WS_DIR}/ và file cá nhân trong .git/info/exclude (không đụng .gitignore chung)",
+                  lambda: write_excludes(rps)))
+    for repo in rps:
+        steps.append((f"Cài git pre-commit + pre-push cho {repo.name}", lambda r=repo: install_git_hooks(r)))
+    steps.append(("Khối Workspace trong " + ("CLAUDE.md" if mode == "multi" else "CLAUDE.local.md"),
+                  lambda: do_sync(root)))
 
     head(f"wskit init: {root} [{mode}]" + (" (dry-run)" if a.dry_run else ""))
     if mode == "multi":
@@ -188,87 +216,183 @@ def cmd_init(a) -> int:
         if a.dry_run:
             info(desc)
         else:
-            fn()
-            ok(desc)
+            fn(); ok(desc)
     if not a.dry_run:
-        print("\nTiếp theo:\n  1. Điền giá trị vào " + str(secrets_dir / "agent.env") +
-              "\n  2. wskit sync\n  3. wskit doctor")
+        print(f"\nTiếp theo: điền {root / WS_DIR / 'secrets/agent.env'} (hoặc `wskit secret set`), rồi `wskit doctor`.")
     return 0
 
 
-def install_git_hook(repo: Path) -> None:
-    hooks_path = git(repo, "config", "--get", "core.hooksPath").strip()
-    if hooks_path:
-        warn(f"{repo.name}: dùng core.hooksPath={hooks_path} (husky/lefthook?). "
-             "Thêm dòng `wskit precommit` vào hook pre-commit của công cụ đó.")
-        return
-    hook = repo / ".git/hooks/pre-commit"
-    src = (KIT / "hooks/git/pre-commit").read_text()
-    if hook.exists() and "wskit" not in hook.read_text():
-        upsert_block(hook, "wskit precommit || exit 1", SH_BEGIN, SH_END)
-    else:
-        hook.write_text(src)
-    hook.chmod(0o755)
+# ------------------------------------------------------------------ migrate
+def move_children(src: Path, dst: Path) -> int:
+    """Move every entry of src into dst (skip names that already exist). Returns count moved."""
+    if not src.is_dir() or src.resolve() == dst.resolve():
+        return 0
+    dst.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for child in sorted(src.iterdir()):
+        target = dst / child.name
+        if target.exists():
+            if child.is_dir() and target.is_dir():
+                n += move_children(child, target)
+                continue
+            warn(f"Bỏ qua {child} vì {target} đã có")
+            continue
+        shutil.move(str(child), str(target)); n += 1
+    return n
 
 
-# ------------------------------------------------------------------ sync
+def cmd_migrate(a) -> int:
+    root = find_root(Path(a.path).expanduser().resolve())
+    if not root or not is_legacy(root):
+        print("Không thấy workspace bố cục cũ (.wskit.toml) ở đây.", file=sys.stderr)
+        return 0 if root else 2
+    cfg = load_config(root)
+    name = cfg["workspace"].get("name", root.name)
+    mode = cfg["workspace"].get("mode", "single")
+    repos = list(cfg["workspace"].get("repos", []))
+    rps = repo_paths(root, mode, repos) if mode == "single" or repos else workspace_repos(root, cfg)
+    old_store = secret_dirs(cfg, root)[0]
+    old_scratch = root / cfg["markdown"].get("scratch_dir", ".scratch")
+    tpl_allow = re.findall(r'^\s+"([^"]+)",', (TPL / "wskit.toml").read_text(), re.M)
+    allow_extra = [p for p in cfg["markdown"].get("allow", []) if p not in tpl_allow and p != "**/AGENTS.md" and not p.startswith(WS_DIR)]
+    ws = root / WS_DIR
+
+    def clean_settings_env():
+        sl = root / ".claude/settings.local.json"
+        marker = old_store / ".wskit-synced-keys"
+        if not sl.exists():
+            return
+        keys = set(marker.read_text().split()) if marker.exists() else set(parse_env(old_store / "agent.env"))
+        data = json.loads(sl.read_text())
+        env = {k: v for k, v in (data.get("env") or {}).items() if k not in keys}
+        data.pop("env", None)
+        if env:
+            data["env"] = env
+        sl.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        marker.unlink(missing_ok=True)
+
+    def move_store():
+        make_ws_dirs(root, name)  # tạo khung trước; file cũ cùng tên được giữ, mẫu bị bỏ qua
+        for f in ("agent.env", "README.md"):
+            if (old_store / f).exists() and (ws / "secrets" / f).exists():
+                (ws / "secrets" / f).unlink()
+        move_children(old_store, ws / "secrets")
+        for f in (ws / "secrets").rglob("*"):
+            chmod(f, 0o700 if f.is_dir() else 0o600)
+        for d in (old_store / "prod", old_store):
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+
+    def finish_cfg():
+        write_config(root, name, mode, repos, allow_extra)
+        (root / LEGACY_CONFIG).unlink()
+        remove_block(root / "AGENTS.md")
+        for repo in rps:
+            excl = repo / ".git/info/exclude"
+            if excl.exists():
+                excl.write_text(excl.read_text().replace(f"{LEGACY_CONFIG}\n", ""))
+
+    steps = [
+        ("Gỡ env đã chép vào .claude/settings.local.json (giờ nạp qua hook SessionStart)", clean_settings_env),
+        (f"Chuyển kho secret {old_store} → {WS_DIR}/secrets", move_store),
+        (f"Chuyển {old_scratch.name}/ → {WS_DIR}/scratch", lambda: (move_children(old_scratch, ws / "scratch"),
+                                                                   old_scratch.is_dir() and old_scratch.rmdir())),
+        (f"{LEGACY_CONFIG} → {CONFIG_NAME}" + (f" (giữ allowlist riêng: {', '.join(allow_extra)})" if allow_extra else ""),
+         finish_cfg),
+        ("Cập nhật .git/info/exclude", lambda: write_excludes(rps)),
+    ]
+    steps += [(f"Cài git pre-commit + pre-push cho {r.name}", lambda r=r: install_git_hooks(r)) for r in rps]
+    steps.append(("Cập nhật khối Workspace", lambda: (load_config.cache_clear(), do_sync(root))))
+
+    head(f"wskit migrate: {root}" + (" (dry-run)" if a.dry_run else ""))
+    for desc, fn in steps:
+        if a.dry_run:
+            info(desc)
+        else:
+            fn(); ok(desc)
+    if not a.dry_run and old_store.exists():
+        warn(f"{old_store} vẫn còn file (trùng tên), xem và xoá tay.")
+    if not a.dry_run:
+        print("\nKhởi động lại Claude Code trong workspace này để hook nạp env mới.")
+    return 0
+
+
+# ------------------------------------------------------------------ sync / secret
 def do_sync(root: Path) -> None:
     load_config.cache_clear()
     cfg = load_config(root)
-    dirs = secret_dirs(cfg, root)
-    store = dirs[0]
+    store = secret_dirs(cfg, root)[0]
     agent_file = store / cfg["secrets"].get("agent_env", "agent.env")
-    agent_env = {k: v for k, v in parse_env(agent_file).items() if v}
-
-    # settings.local.json: env cho mọi lệnh Bash của Claude Code
-    sl = settings_local_path(root)
-    data = {}
-    if sl.exists():
-        try:
-            data = json.loads(sl.read_text())
-        except json.JSONDecodeError:
-            warn(f"{sl} không phải JSON hợp lệ, bỏ qua")
-            return
-    marker = store / ".wskit-synced-keys"
-    prev = set(marker.read_text().split()) if marker.exists() else set()
-    env = {k: v for k, v in (data.get("env") or {}).items() if k not in prev}
-    env.update(agent_env)
-    data["env"] = env
-    sl.parent.mkdir(exist_ok=True)
-    sl.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    chmod(sl, 0o600)
-    marker.write_text("\n".join(sorted(agent_env)) + "\n")
-    chmod(marker, 0o600)
-
-    # Khối Workspace trong file chỉ dẫn (chỉ có TÊN biến)
-    mode = cfg["workspace"].get("mode", "single")
+    agent_keys = sorted(k for k, v in parse_env(agent_file).items() if v)
     others = [str(f.relative_to(store)) if is_within(f, store) else str(f)
               for f in secret_files(cfg, root) if f != agent_file]
+    mode = cfg["workspace"].get("mode", "single")
     if mode == "multi":
         repos = [r.name for r in workspace_repos(root, cfg)]
-        repo_section = ("Root này không phải git repo. Mỗi thư mục sau là một repo riêng:\n"
-                        + "".join(f"- `{r}/`\n" for r in repos))
+        repo_section = "Root không phải git repo. Repo con: " + ", ".join(f"`{r}/`" for r in repos) + "\n"
     else:
-        repo_section = "Repo đơn hoặc monorepo. Khối này nằm trong `CLAUDE.local.md`, không được commit.\n"
-    disp = cfg["secrets"].get("dirs", [".secrets"])[0].rstrip("/") + "/"
+        repo_section = ""
+    try:
+        store_disp = store.relative_to(root).as_posix() + "/"
+    except ValueError:
+        store_disp = str(store) + "/"
     body = render((TPL / "workspace-block.md").read_text(),
                   name=cfg["workspace"].get("name", root.name),
-                  mode_label="multi-repo" if mode == "multi" else "repo đơn / monorepo",
-                  repo_section=repo_section,
-                  scratch=cfg["markdown"].get("scratch_dir", ".scratch"),
-                  secrets_dir=disp,
-                  agent_keys=", ".join(f"`${k}`" for k in sorted(agent_env)) or "(chưa có, điền agent.env rồi `wskit sync`)",
+                  repo_section=repo_section, ws=WS_DIR, store=store_disp,
+                  agent_keys=", ".join(f"`${k}`" for k in agent_keys) or "(chưa có)",
                   other_files=", ".join(f"`{o}`" for o in others) or "(chưa có)")
-    targets = [root / "CLAUDE.md", root / "AGENTS.md"] if mode == "multi" else [root / "CLAUDE.local.md"]
-    for t in targets:
-        upsert_block(t, body)
+    upsert_block(root / ("CLAUDE.md" if mode == "multi" else "CLAUDE.local.md"), body)
 
 
 def cmd_sync(a) -> int:
     root = require_root()
     do_sync(root)
-    head(f"wskit sync: {root}")
-    ok("Đã cập nhật .claude/settings.local.json và khối Workspace. Biến mới có hiệu lực ở phiên Claude Code tiếp theo.")
+    ok(f"Đã cập nhật khối Workspace ({root})")
+    return 0
+
+
+KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def cmd_secret(a) -> int:
+    root = require_root()
+    cfg = load_config(root)
+    store = secret_dirs(cfg, root)[0]
+    if a.action == "list":
+        for f in secret_files(cfg, root):
+            keys = sorted(parse_env(f))
+            print(f"{f.relative_to(store) if is_within(f, store) else f}: {' '.join(keys) or '(trống)'}")
+        return 0
+    if not a.key or not KEY_RE.match(a.key):
+        print("Cần tên biến hợp lệ: wskit secret set KEY [--file prod/x.env] < giá-trị", file=sys.stderr)
+        return 2
+    value = sys.stdin.read().rstrip("\n")
+    if not value:
+        print("Giá trị rỗng (truyền qua stdin).", file=sys.stderr)
+        return 2
+    target = store / (a.file or cfg["secrets"].get("agent_env", "agent.env"))
+    if not is_within(target, store):
+        print("--file phải nằm trong kho secret.", file=sys.stderr)
+        return 2
+    target.parent.mkdir(parents=True, exist_ok=True)
+    chmod(target.parent, 0o700)
+    lines = target.read_text().splitlines() if target.exists() else []
+    new_line = f"{a.key}={shlex.quote(value)}"
+    pat = re.compile(rf"^\s*(export\s+)?{re.escape(a.key)}\s*=")
+    replaced = False
+    for i, line in enumerate(lines):
+        if pat.match(line):
+            lines[i] = new_line; replaced = True
+    if not replaced:
+        lines.append(new_line)
+    target.write_text("\n".join(lines) + "\n")
+    chmod(target, 0o600)
+    do_sync(root)
+    rel = target.relative_to(store)
+    if target.name == cfg["secrets"].get("agent_env", "agent.env") and target.parent == store:
+        ok(f"{a.key} → {rel}. Có sẵn dưới dạng ${a.key} trong các lệnh Bash tiếp theo.")
+    else:
+        ok(f"{a.key} → {rel}. Dùng: source {store / rel} && <lệnh>")
     return 0
 
 
@@ -366,6 +490,20 @@ def cmd_scan(a) -> int:
     return 1 if findings else 0
 
 
+
+
+# ------------------------------------------------------------------ git hooks
+def push_findings(secrets: dict[str, str], added: str, names: list[str]) -> list[str]:
+    out = [f"File nhạy cảm: {n}" for n in names if is_sensitive_name(Path(n).name)]
+    out += [f"Có giá trị của {k}" for k in find_leaks(added, secrets)] if secrets else []
+    return out
+
+
+def workspace_secrets(repo: Path) -> dict[str, str]:
+    root = find_root(repo)
+    return collect_secrets(load_config(root), root) if root else {}
+
+
 def cmd_precommit(a) -> int:
     top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
     if not top:
@@ -379,8 +517,7 @@ def cmd_precommit(a) -> int:
         if r.returncode == 1:
             print(r.stdout or r.stderr, file=sys.stderr)
             failed = True
-    root = find_root(repo)
-    secrets = collect_secrets(load_config(root), root) if root else {}
+    secrets = workspace_secrets(repo)
     staged = [p for p in run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
                              cwd=repo).stdout.split("\0") if p]
     for rel in staged:
@@ -398,32 +535,79 @@ def cmd_precommit(a) -> int:
     return 1 if failed else 0
 
 
+def cmd_prepush(a) -> int:
+    """stdin: `<local ref> <local sha> <remote ref> <remote sha>` mỗi dòng (git pre-push)."""
+    top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
+    if not top:
+        return 0
+    repo = Path(top)
+    secrets = workspace_secrets(repo)
+    failed = False
+    for line in sys.stdin:
+        parts = line.split()
+        if len(parts) != 4 or set(parts[1]) == {"0"}:  # xoá nhánh: không có gì để quét
+            continue
+        local, remote = parts[1], parts[3]
+        rng = [f"{remote}..{local}"]
+        if set(remote) == {"0"} or run(["git", "cat-file", "-e", remote], cwd=repo).returncode:
+            rng = [local, "--not", "--remotes"]  # nhánh mới hoặc remote sha không có ở local
+        if shutil.which("gitleaks"):
+            r = run(["gitleaks", "git", str(repo), "--log-opts", " ".join(rng), "--redact", "--no-banner"])
+            if r.returncode == 1:
+                print(r.stdout or r.stderr, file=sys.stderr)
+                failed = True
+        patch = git(repo, "log", "-p", "--no-color", "--format=", *rng)
+        added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        names = git(repo, "log", "--name-only", "--diff-filter=A", "--format=", *rng).split()
+        for msg in push_findings(secrets, added, names):
+            print(f"[wskit] {parts[0]}: {msg}", file=sys.stderr)
+            failed = True
+    if failed:
+        print("[wskit] Push bị chặn. Sửa commit (rebase/amend) để gỡ secret, rotate nếu đã lộ.", file=sys.stderr)
+    return 1 if failed else 0
+
+
 # ------------------------------------------------------------------ doctor
+OUR_HOOK = re.compile(r"/hooks/claude/(guard_md|guard_secrets|session_env)\.py")
+HOOK_PATH = re.compile(r"""([^\s'";=]+/hooks/claude/\w+\.py)""")
+
+
+def our_hook_commands(settings: dict) -> list[str]:
+    return [h.get("command", "") for groups in settings.get("hooks", {}).values() for g in groups
+            for h in g.get("hooks", []) if OUR_HOOK.search(h.get("command", ""))]
+
+
 def cmd_doctor(a) -> int:
     errors = 0
     home = Path.home()
     head("Cấu hình máy")
     excl = run(["git", "config", "--global", "core.excludesFile"]).stdout.strip()
     excl_file = Path(os.path.expanduser(excl)) if excl else None
-    if excl_file and excl_file.exists() and SH_BEGIN in excl_file.read_text(errors="ignore"):
+    if excl_file and excl_file.exists() and f"{WS_DIR}/" in excl_file.read_text(errors="ignore"):
         ok(f"Global gitignore: {excl}")
     else:
-        bad("Global gitignore chưa có khối wskit (chạy `wskit install-global`)"); errors += 1
-    settings = home / ".claude/settings.json"
-    if settings.exists() and "guard_secrets.py" in settings.read_text():
-        ok("Hook Claude Code đã đăng ký")
-    else:
-        bad("Hook Claude Code chưa đăng ký trong ~/.claude/settings.json"); errors += 1
+        bad("Global gitignore chưa có khối wskit mới (chạy `wskit install-global`)"); errors += 1
+    sp = home / ".claude/settings.json"
+    cmds = our_hook_commands(json.loads(sp.read_text())) if sp.exists() else []
+    if len(cmds) < len(HOOKS):
+        bad(f"Hook Claude Code mới đăng ký {len(cmds)}/{len(HOOKS)} (chạy `wskit install-global`)"); errors += 1
+    missing = [m.group(1) for c in cmds if (m := HOOK_PATH.search(c)) and not Path(m.group(1)).exists()]
+    if missing:
+        bad("Hook trỏ tới file không còn tồn tại (repo bị chuyển chỗ?): " + ", ".join(missing)); errors += 1
+    elif cmds:
+        ok(f"{len(cmds)} hook Claude Code, đường dẫn hợp lệ")
     cm = home / ".claude/CLAUDE.md"
     (ok if cm.exists() and MD_BEGIN in cm.read_text() else warn)("Rule chung trong ~/.claude/CLAUDE.md")
     (ok if shutil.which("gitleaks") else warn)("gitleaks" + ("" if shutil.which("gitleaks") else " chưa cài (paru -S gitleaks)"))
 
     root = find_root(Path.cwd())
     if not root:
-        info("Không ở trong workspace có .wskit.toml, bỏ qua phần kiểm tra workspace")
+        info("Không ở trong workspace wskit, bỏ qua phần kiểm tra workspace")
         return 1 if errors else 0
     cfg = load_config(root)
     head(f"\nWorkspace {root} [{cfg['workspace'].get('mode')}]")
+    if is_legacy(root):
+        bad("Bố cục cũ (.wskit.toml). Chạy `wskit migrate`."); errors += 1
     for d in secret_dirs(cfg, root):
         if not d.is_dir():
             bad(f"Kho secret {d} chưa tồn tại"); errors += 1; continue
@@ -431,31 +615,25 @@ def cmd_doctor(a) -> int:
         if repo and not is_ignored(d):
             bad(f"Kho secret {d} nằm trong repo {repo.name} và KHÔNG bị ignore"); errors += 1
         else:
-            ok(f"Kho secret {d} " + ("nằm ngoài git" if not repo else f"bị ignore trong {repo.name}"))
+            ok(f"Kho secret {d.relative_to(root) if is_within(d, root) else d} " +
+               ("nằm ngoài git" if not repo else f"bị ignore trong {repo.name}"))
         (ok if perm(d) == 0o700 else warn)(f"Quyền thư mục {oct(perm(d))[2:]} (nên 700)")
         loose = [f.name for f in secret_files(cfg, root) if is_within(f, d) and perm(f) & 0o077]
         if loose:
             warn("File secret có quyền rộng hơn 600: " + ", ".join(loose))
-    sl = settings_local_path(root)
-    if sl.exists():
-        if git_root_of(sl) and not is_ignored(sl):
-            bad(f"{sl} nằm trong repo và không bị ignore"); errors += 1
-        else:
-            ok(".claude/settings.local.json an toàn")
-    else:
-        warn("Chưa có .claude/settings.local.json (chạy `wskit sync`)")
+        for f in secret_files(cfg, root):
+            if is_within(f, d) and run(["bash", "-n", str(f)]).returncode:
+                warn(f"{f.name} không phải cú pháp shell hợp lệ, `source` sẽ lỗi (bọc giá trị trong '...')")
 
     for repo in workspace_repos(root, cfg):
         hp = git(repo, "config", "--get", "core.hooksPath").strip()
-        hook = repo / ".git/hooks/pre-commit"
-        if hp:
-            hook_file = repo / hp / "pre-commit"
-            has = hook_file.exists() and "wskit" in hook_file.read_text()
-            (ok if has else warn)(f"{repo.name}: hooksPath={hp}" + ("" if has else ", cần thêm `wskit precommit`"))
-        elif hook.exists() and "wskit" in hook.read_text():
-            ok(f"{repo.name}: pre-commit đã cài")
-        else:
-            bad(f"{repo.name}: chưa có pre-commit wskit"); errors += 1
+        for name in GIT_HOOKS:
+            hook = (repo / hp / name) if hp else (repo / ".git/hooks" / name)
+            if hook.exists() and "wskit" in hook.read_text():
+                ok(f"{repo.name}: {name}")
+            else:
+                (warn if hp else bad)(f"{repo.name}: chưa có {name} wskit" + (f" (hooksPath={hp})" if hp else ""))
+                errors += 0 if hp else 1
         tracked = [p for p in git(repo, "ls-files").splitlines() if is_sensitive_name(Path(p).name)]
         if tracked:
             bad(f"{repo.name}: file nhạy cảm đang được track: {', '.join(tracked[:5])}"); errors += 1
@@ -470,24 +648,34 @@ def cmd_doctor(a) -> int:
 
 
 # ------------------------------------------------------------------ install-global
-HOOK_GROUPS = [
-    ("Write", "guard_md.py"),
-    ("Write|Edit|MultiEdit|Bash", "guard_secrets.py"),
+HOOKS = [  # (event, matcher, script)
+    ("PreToolUse", "Write", "guard_md.py"),
+    ("PreToolUse", "Read|Write|Edit|MultiEdit|Bash", "guard_secrets.py"),
+    ("PostToolUse", "Read|Bash", "guard_secrets.py"),
+    ("SessionStart", None, "session_env.py"),
 ]
 
 
-def _strip_our_hooks(settings: dict) -> dict:
-    pre = settings.get("hooks", {}).get("PreToolUse", [])
-    kept = []
-    for g in pre:
-        hs = [h for h in g.get("hooks", []) if "/hooks/claude/guard_" not in h.get("command", "")]
-        if hs:
-            kept.append({**g, "hooks": hs})
-    settings.setdefault("hooks", {})["PreToolUse"] = kept
-    if not kept:
-        settings["hooks"].pop("PreToolUse")
-    if not settings["hooks"]:
-        settings.pop("hooks")
+def hook_command(script: str) -> str:
+    # File hook mất (repo bị chuyển chỗ) thì bỏ qua, không chặn tool nào.
+    f = shlex.quote(str(KIT / "hooks/claude" / script))
+    return f'f={f}; [ -f "$f" ] || exit 0; exec python3 "$f"'
+
+
+def strip_our_hooks(settings: dict) -> dict:
+    hooks = settings.get("hooks", {})
+    for event in list(hooks):
+        kept = []
+        for g in hooks[event]:
+            hs = [h for h in g.get("hooks", []) if not OUR_HOOK.search(h.get("command", ""))]
+            if hs:
+                kept.append({**g, "hooks": hs})
+        if kept:
+            hooks[event] = kept
+        else:
+            hooks.pop(event)
+    if not hooks:
+        settings.pop("hooks", None)
     return settings
 
 
@@ -495,7 +683,6 @@ def cmd_install_global(a) -> int:
     home = Path.home()
     head(("Gỡ" if a.uninstall else "Cài") + f" agent-workspace-kit từ {KIT}")
 
-    # 1. lệnh wskit
     link = home / ".local/bin/wskit"
     if a.uninstall:
         if link.is_symlink() and is_within(link.resolve(), KIT):
@@ -507,54 +694,45 @@ def cmd_install_global(a) -> int:
         else:
             warn(f"{link} đã tồn tại và không phải symlink, bỏ qua")
 
-    # 2. rule chung
     claude_md = home / ".claude/CLAUDE.md"
     if a.uninstall:
         remove_block(claude_md) and ok("Gỡ khối rule khỏi ~/.claude/CLAUDE.md")
     else:
         upsert_block(claude_md, f"@{KIT}/rules/agent-workspace.md"); ok("~/.claude/CLAUDE.md import rules/agent-workspace.md")
-    codex = home / ".codex/AGENTS.md"
-    if a.uninstall:
-        remove_block(codex) and ok("Gỡ khối rule khỏi ~/.codex/AGENTS.md")
-    elif (home / ".codex").is_dir() or a.codex:
-        upsert_block(codex, (KIT / "rules/agent-workspace.md").read_text())
-        ok("~/.codex/AGENTS.md (chép nội dung, Codex không hỗ trợ import; chạy lại lệnh này sau khi sửa rule)")
-    else:
-        info("Không thấy ~/.codex, bỏ qua Codex (dùng --codex để ép cài)")
+    remove_block(home / ".codex/AGENTS.md") and ok("Gỡ khối rule cũ khỏi ~/.codex/AGENTS.md")
 
-    # 3. skills
     sdir = home / ".claude/skills"
-    for skill in sorted((KIT / "skills").iterdir()):
-        dst = sdir / skill.name
-        if a.uninstall:
-            if dst.is_symlink() and is_within(dst.resolve(), KIT):
-                dst.unlink(); ok(f"Gỡ skill {skill.name}")
-            continue
+    if sdir.is_dir():  # skill đã bị xoá/đổi tên trong kit → symlink hỏng
+        for dst in sdir.glob("wskit-*"):
+            if dst.is_symlink() and (a.uninstall and is_within(dst.resolve(), KIT) or not dst.exists()):
+                dst.unlink(); ok(f"Gỡ skill {dst.name}")
+    if not a.uninstall:
         sdir.mkdir(parents=True, exist_ok=True)
-        if dst.is_symlink():
-            dst.unlink()
-        if dst.exists():
-            warn(f"~/.claude/skills/{skill.name} đã tồn tại, bỏ qua")
-        else:
-            dst.symlink_to(skill); ok(f"Skill {skill.name}")
+        for skill in sorted((KIT / "skills").iterdir()):
+            dst = sdir / skill.name
+            if dst.is_symlink():
+                dst.unlink()
+            if dst.exists():
+                warn(f"~/.claude/skills/{skill.name} đã tồn tại, bỏ qua")
+            else:
+                dst.symlink_to(skill); ok(f"Skill {skill.name}")
 
-    # 4. hooks Claude Code
     sp = home / ".claude/settings.json"
     settings = json.loads(sp.read_text()) if sp.exists() else {}
     backup = sp.with_name("settings.json.bak-wskit")
     if sp.exists() and not backup.exists():
         shutil.copy(sp, backup)
-    settings = _strip_our_hooks(settings)
+    settings = strip_our_hooks(settings)
     if not a.uninstall:
-        pre = settings.setdefault("hooks", {}).setdefault("PreToolUse", [])
-        for matcher, script in HOOK_GROUPS:
-            pre.append({"matcher": matcher, "hooks": [{
-                "type": "command", "command": f'python3 "{KIT}/hooks/claude/{script}"', "timeout": 10}]})
+        for event, matcher, script in HOOKS:
+            group = {"hooks": [{"type": "command", "command": hook_command(script), "timeout": 10}]}
+            if matcher:
+                group = {"matcher": matcher, **group}
+            settings.setdefault("hooks", {}).setdefault(event, []).append(group)
     sp.parent.mkdir(parents=True, exist_ok=True)
     sp.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
-    ok("Hook PreToolUse trong ~/.claude/settings.json" + (" đã gỡ" if a.uninstall else f" (backup: {backup.name})"))
+    ok("Hook trong ~/.claude/settings.json" + (" đã gỡ" if a.uninstall else f" (backup: {backup.name})"))
 
-    # 5. global gitignore
     excl = run(["git", "config", "--global", "core.excludesFile"]).stdout.strip()
     if not excl and not a.uninstall:
         excl = str(home / ".config/git/ignore")
@@ -567,7 +745,7 @@ def cmd_install_global(a) -> int:
             upsert_block(p, (TPL / "gitignore.global").read_text(), SH_BEGIN, SH_END)
             ok(f"Global gitignore: {excl}")
     if not a.uninstall:
-        print("\nKhởi động lại Claude Code để nạp hook. Sau đó vào từng workspace và chạy `wskit init`.")
+        print("\nKhởi động lại Claude Code để nạp hook. Workspace cũ: `wskit migrate`; mới: `wskit init`.")
     return 0
 
 
@@ -578,7 +756,6 @@ def main() -> int:
 
     s = sub.add_parser("install-global", help="cài rule/skill/hook/gitignore cho cả máy")
     s.add_argument("--uninstall", action="store_true")
-    s.add_argument("--codex", action="store_true", help="ghi ~/.codex/AGENTS.md kể cả khi chưa có ~/.codex")
     s.set_defaults(fn=cmd_install_global)
 
     s = sub.add_parser("init", help="áp quy trình cho workspace")
@@ -586,12 +763,22 @@ def main() -> int:
     s.add_argument("--mode", choices=["single", "multi"])
     s.add_argument("--name")
     s.add_argument("--repos", help="multi: danh sách repo con, cách nhau bởi dấu phẩy")
-    s.add_argument("--commit-config", action="store_true", help="single: cho phép commit .wskit.toml")
-    s.add_argument("--force", action="store_true", help="ghi đè .wskit.toml")
+    s.add_argument("--force", action="store_true", help="ghi đè wskit.toml")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_init)
 
-    sub.add_parser("sync", help="nạp agent.env và cập nhật khối Workspace").set_defaults(fn=cmd_sync)
+    s = sub.add_parser("migrate", help="chuyển bố cục cũ sang .workspace/")
+    s.add_argument("path", nargs="?", default=".")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_migrate)
+
+    s = sub.add_parser("secret", help="set KEY (giá trị qua stdin) | list")
+    s.add_argument("action", choices=["set", "list"])
+    s.add_argument("key", nargs="?")
+    s.add_argument("--file", help="file trong kho, mặc định agent.env (vd prod/backend.env)")
+    s.set_defaults(fn=cmd_secret)
+
+    sub.add_parser("sync", help="cập nhật khối Workspace").set_defaults(fn=cmd_sync)
 
     s = sub.add_parser("md", help="liệt kê Markdown ngoài allowlist")
     s.add_argument("--older-than", type=int, default=0, metavar="DAYS")
@@ -603,6 +790,9 @@ def main() -> int:
     s.set_defaults(fn=cmd_scan)
 
     sub.add_parser("precommit", help="dùng trong git pre-commit").set_defaults(fn=cmd_precommit)
+    s = sub.add_parser("prepush", help="dùng trong git pre-push")
+    s.add_argument("remote", nargs="*", help="tên và URL remote do git truyền vào (không dùng)")
+    s.set_defaults(fn=cmd_prepush)
     sub.add_parser("doctor", help="kiểm tra cấu hình").set_defaults(fn=cmd_doctor)
 
     a = p.parse_args()

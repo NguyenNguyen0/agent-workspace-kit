@@ -1,144 +1,88 @@
 # agent-workspace-kit
 
-Bộ quy trình dùng lại được cho mọi project làm việc cùng AI agent (Claude Code, Codex), giải quyết hai vấn đề:
+Quy trình dùng lại cho mọi project làm việc với Claude Code:
 
-1. Agent rải file `.md` (plan, spec, báo cáo) khắp codebase.
-2. Agent cần tài khoản test, token, SSH để debug, nhưng các giá trị đó không được lọt vào git.
+1. Agent có chỗ riêng cho plan, ghi chú, nháp, secret (`.workspace/`), không rải `.md` khắp codebase.
+2. Agent dùng được secret để debug (SSH/EC2, DB, API) mà secret không lọt lên git.
 
-Hỗ trợ ba kiểu workspace:
+Nguyên tắc: **lúc agent làm việc chỉ hỏi hoặc nhắc, chặn cứng đặt ở git** (pre-commit, pre-push).
 
-| Kiểu | Nhận diện | Kho secret | Chỉ dẫn workspace nằm ở |
-|---|---|---|---|
-| Repo đơn | root là git repo | `~/.config/dev-secrets/<tên>/` | `CLAUDE.local.md` (bị exclude) |
-| Monorepo (Turborepo, Nx...) | giống repo đơn | giống repo đơn | giống repo đơn |
-| Multi-repo | root không phải git, các thư mục con là repo | `<root>/.secrets/` | `<root>/CLAUDE.md`, `<root>/AGENTS.md` |
-
-Nguyên tắc chung: secret và ghi chú cá nhân luôn nằm **ngoài working tree của git**, agent chỉ thấy **tên biến**, và nhiều lớp chặn độc lập để một lớp quên thì lớp khác bắt được.
-
-## Cấu trúc repo
+## Bố cục workspace
 
 ```
-agent-workspace-kit/
-├── install.sh                  # cài cho máy (gọi `wskit install-global`)
-├── bin/wskit                   # CLI: init, sync, md, scan, precommit, doctor
-├── lib/wskit_core.py           # thư viện chung cho CLI và hook (chỉ stdlib)
-├── rules/agent-workspace.md    # rule chung, import vào ~/.claude/CLAUDE.md
-├── hooks/
-│   ├── claude/guard_md.py      # PreToolUse: chặn tạo .md ngoài allowlist
-│   ├── claude/guard_secrets.py # PreToolUse: chặn ghi/in giá trị secret
-│   └── git/pre-commit          # gọi `wskit precommit` (gitleaks + quét giá trị)
-├── skills/
-│   ├── wskit-init/             # agent thiết lập workspace mới
-│   ├── wskit-hygiene/          # agent phân loại và dọn file .md
-│   └── wskit-secrets/          # agent dùng secret đúng cách
-├── templates/
-│   ├── wskit.toml              # config workspace
-│   ├── workspace-block.md      # khối chèn vào CLAUDE.md / CLAUDE.local.md
-│   ├── gitignore.global        # khối chèn vào global gitignore
-│   └── secrets/{README.md, agent.env}
-└── tests/e2e.sh                # 57 test, chạy trong HOME giả
+<workspace>/
+├── .workspace/              # bị git ignore
+│   ├── wskit.toml           # cấu hình
+│   ├── secrets/             # 700: agent.env (tự nạp), prod/*.env (source khi cần)
+│   ├── notes/               # ghi chú lâu dài: infra, debug, quyết định
+│   ├── plans/               # plan/spec của agent
+│   └── scratch/             # nháp
+├── CLAUDE.md                # multi-repo: khối Workspace (root không phải git)
+├── CLAUDE.local.md          # repo đơn/monorepo: khối Workspace (bị exclude)
+└── <repo>/ ...
 ```
 
-## Các lớp bảo vệ
+`wskit init` tự nhận kiểu: root là git repo → `single` (cả monorepo); root chứa nhiều repo con → `multi`.
 
-| Lớp | Thành phần | Bắt được gì | Áp dụng cho |
-|---|---|---|---|
-| 1. Chỉ dẫn | `rules/` + khối Workspace | Agent biết không tạo .md, chỉ dùng tên biến | Claude Code, Codex |
-| 2. Hook agent | `guard_md.py`, `guard_secrets.py` | Chặn ngay khi agent định ghi file/ghi giá trị secret/in biến | Claude Code |
-| 3. Ignore | global gitignore + `.git/info/exclude` | File secret, `CLAUDE.local.md`, `.scratch/` không bị `git add` | Mọi công cụ |
-| 4. Pre-commit | `wskit precommit` (+ gitleaks) | Giá trị secret đã bị chép vào file thường | Mọi công cụ, mọi người |
-| 5. Rà soát | `wskit scan`, `wskit doctor`, `wskit md` | Rò rỉ cũ, cấu hình thiếu, .md tồn đọng | Chạy tay hoặc định kỳ |
+## Các lớp
 
-Lớp 2 và 4 dùng cùng một danh sách giá trị secret, đọc từ kho secret và `env` của `.claude/settings.local.json`. Key khớp `public_keys` (`*_URL`, `*_USER`, `*_EMAIL`...) được coi là công khai.
+| Lớp | Thành phần | Hành vi |
+|---|---|---|
+| Chỉ dẫn | `rules/agent-workspace.md` (3 dòng, global) + khối Workspace (chỉ tên biến) | Agent biết để file ở đâu, dùng tên biến |
+| Hook Claude Code | `guard_secrets.py` | Đọc file trong kho → **hỏi** một lần mỗi phiên cho mỗi file. Ghi giá trị secret vào file trong repo → hỏi. `source kho/x.env && lệnh` không hỏi |
+| | `guard_md.py` | Tạo `.md` mới ngoài allowlist và `.workspace/` → hỏi |
+| | `session_env.py` | Đầu phiên nạp `agent.env` vào mọi lệnh Bash qua `CLAUDE_ENV_FILE`. Biến thêm giữa phiên dùng được ngay |
+| Git | `wskit precommit`, `wskit prepush` (+ gitleaks) | **Chặn** commit/push chứa giá trị secret hoặc file nhạy cảm |
+| Rà soát | `wskit scan`, `wskit doctor`, `wskit md` | Rò rỉ cũ, cấu hình sai, `.md` tồn đọng |
+
+Hook lỗi hoặc file hook mất (repo bị chuyển chỗ) thì bỏ qua, không chặn tool. `wskit doctor` báo đường dẫn hook hỏng.
 
 ## Cài đặt (một lần mỗi máy)
 
 ```fish
 git clone git@github.com:NguyenNguyen0/agent-workspace-kit.git ~/dev/agent-workspace-kit
-cd ~/dev/agent-workspace-kit
-./install.sh
-fish_add_path ~/.local/bin        # nếu install.sh báo chưa có trong PATH
-paru -S gitleaks                  # khuyến nghị
+~/dev/agent-workspace-kit/install.sh      # chạy lại bao nhiêu lần cũng được
+fish_add_path ~/.local/bin                # nếu được nhắc
+paru -S gitleaks                          # khuyến nghị
 ```
 
-`install.sh` làm các việc sau, chạy lại bao nhiêu lần cũng được:
+Cài: lệnh `~/.local/bin/wskit`, import rule vào `~/.claude/CLAUDE.md`, 3 skill vào `~/.claude/skills/`, 4 hook vào `~/.claude/settings.json` (backup `settings.json.bak-wskit`), khối ignore trong global gitignore. Hook chỉ hoạt động trong workspace có `.workspace/wskit.toml`. Chuyển repo kit sang chỗ khác thì chạy lại `install.sh` từ chỗ mới.
 
-- Symlink `~/.local/bin/wskit`.
-- Thêm `@<kit>/rules/agent-workspace.md` vào `~/.claude/CLAUDE.md` (trong khối `wskit:begin/end`). Sửa rule trong repo là có hiệu lực ngay.
-- Chép rule vào `~/.codex/AGENTS.md` nếu có `~/.codex` (Codex không hỗ trợ import, nên sửa rule xong chạy lại `./install.sh`).
-- Symlink 3 skill vào `~/.claude/skills/`.
-- Đăng ký 2 hook vào `~/.claude/settings.json` (backup bản cũ thành `settings.json.bak-wskit`).
-- Đặt `core.excludesFile` (nếu chưa có) và thêm khối ignore.
-
-Hook cài ở cấp user nhưng **chỉ hoạt động trong thư mục có `.wskit.toml`**, nên project chưa init không bị ảnh hưởng.
-
-## Áp vào một project
-
-```fish
-cd ~/projects/codementor        # hoặc một repo đơn / monorepo
-wskit init --dry-run            # xem trước
-wskit init
-$EDITOR <kho secret>/agent.env  # điền tài khoản test, token dev
-wskit sync
-wskit doctor
-```
-
-`wskit init` tự nhận mode, tạo `.wskit.toml`, kho secret (quyền 700, file 600), `.scratch/`, thêm file cá nhân vào `.git/info/exclude` của từng repo (không sửa `.gitignore` chung của team) và cài git pre-commit.
-
-Repo dùng husky hoặc lefthook (`core.hooksPath`): `wskit` không ghi đè, chỉ nhắc bạn thêm dòng `wskit precommit` vào hook của công cụ đó.
-
-Repo cá nhân muốn commit `.wskit.toml`: `wskit init --commit-config`.
-
-### Kho secret
-
-```
-<kho>/
-├── README.md
-├── agent.env        # Claude được dùng tự động → `wskit sync` nạp vào .claude/settings.local.json
-└── prod/*.env       # không tự nạp; agent chỉ `source` trong lệnh khi bạn cho phép
-```
-
-Sau `wskit sync`, mọi lệnh Bash của Claude Code có sẵn `$TEST_ADMIN_PASS`..., còn CLAUDE.md chỉ liệt kê **tên** biến. Biến mới có hiệu lực ở phiên Claude Code tiếp theo.
-
-### Chuyển workspace CodeMentor hiện có
+## Dùng
 
 ```fish
 cd ~/projects/codementor
-wskit init
-mv .env.*.prod .secrets/prod/
-mv *.pem ~/.ssh/; chmod 600 ~/.ssh/*.pem      # rồi khai báo Host codementor-ec2 trong ~/.ssh/config
-wskit sync
-wskit scan --history                          # quét cả lịch sử bằng gitleaks
-wskit md                                      # liệt kê plan-*, deploy-*, eval-*... để dọn
+wskit init                                         # workspace mới
+wskit migrate --dry-run; and wskit migrate         # workspace bố cục cũ (.wskit.toml, .secrets, .scratch)
+printf %s 'giá-trị' | wskit secret set TEST_ADMIN_PASS
+printf %s 'giá-trị' | wskit secret set DB_PASS --file prod/backend.env
+wskit secret list                                  # tên biến theo file, không in giá trị
+wskit doctor
 ```
-
-Sau đó nhờ Claude: "dùng skill wskit-hygiene dọn các file md này". Skill sẽ phân loại giữ/gộp/chuyển/xoá và chờ bạn duyệt. Nếu muốn chuyển báo cáo sang Obsidian, đặt `[notes].vault` trong `.wskit.toml`.
-
-Bài học trong `codementor-backend/content/` là nội dung sản phẩm, nên thêm `"codementor-backend/content/**"` vào `[markdown].allow`.
-
-## Dùng hằng ngày
 
 | Lệnh | Khi nào |
 |---|---|
-| `wskit md [--older-than 14] [--json]` | Cuối feature/sprint, xem .md tồn đọng |
+| `wskit secret set/list` | Thêm/sửa secret (agent dùng qua skill `wskit-sync-secrets`) |
+| `wskit sync` | Sửa tay file trong kho, cập nhật danh sách tên biến trong khối Workspace |
+| `wskit md [--older-than 14] [--json]` | Xem `.md` tồn đọng (skill `wskit-hygiene` dọn) |
 | `wskit scan [--history]` | Trước khi public repo, hoặc nghi lộ secret |
-| `wskit sync` | Sau khi sửa `agent.env` |
-| `wskit doctor` | Sau khi clone máy mới, hoặc thấy hook không chạy |
+| `wskit doctor` | Máy mới, hook không chạy, sau khi chuyển repo kit |
 
-## Tuỳ chỉnh
+Repo dùng husky/lefthook (`core.hooksPath`): thêm `wskit precommit` và `wskit prepush "$@"` vào hook của công cụ đó.
 
-- **Allowlist Markdown, thư mục nháp, ngưỡng secret:** `.wskit.toml` của từng workspace.
-- **Rule chung:** `rules/agent-workspace.md`.
-- **Nội dung khối Workspace:** `templates/workspace-block.md`, rồi `wskit sync` ở từng workspace.
-- **Tắt chặn .md tạm thời:** `[markdown] enforce = false`.
+## Skill
+
+- `wskit-sync-secrets`: dùng secret, lưu secret mới (`wskit secret set`, `~/.ssh/config`, `.workspace/notes/infra.md`) để lần sau khỏi đọc lại, xử lý khi lộ.
+- `wskit-init`: init hoặc migrate workspace.
+- `wskit-hygiene`: phân loại và dọn `.md` thừa, plan cũ.
 
 ## Giới hạn
 
-- Hook là lưới an toàn cho Claude Code, không phải sandbox. Agent có thể vô tình lách (vd đọc secret qua script Python). Lớp pre-commit và scan tồn tại vì lý do này.
-- Codex không có hook tương đương, chỉ dựa vào rule + pre-commit.
-- `wskit scan` chỉ bắt giá trị đã biết trong kho. Secret chưa đưa vào kho thì cần gitleaks.
-- File bị ignore không theo repo khi clone sang máy khác. Backup kho secret bằng cách mã hoá (vd `age`, KeePassXC), không sync plaintext.
-- Secret đã lộ lên GitHub: rotate trước, dọn lịch sử sau.
+- Hook là lưới an toàn, không phải sandbox. Lớp git mới là chốt chặn.
+- Secret Claude đã đọc nằm trong transcript (`~/.claude/projects/`) và đã gửi lên API. Vì vậy mặc định là hỏi.
+- Trong repo đơn, kho secret nằm trong working tree (bị exclude). Cẩn thận với `docker build .` không có `.dockerignore`, `rsync` cả thư mục khi deploy.
+- `agent.env` được `source` bằng shell: giá trị có ký tự đặc biệt phải bọc `'...'` (`wskit secret set` tự làm).
+- Kho secret không theo repo khi clone. Backup bằng mã hoá (`age`, KeePassXC), không sync plaintext.
 
 ## Gỡ cài đặt
 
@@ -146,10 +90,10 @@ Bài học trong `codementor-backend/content/` là nội dung sản phẩm, nên
 ./install.sh --uninstall
 ```
 
-Gỡ symlink, hook, khối rule, khối gitignore. Không xoá `.wskit.toml`, kho secret hay `.scratch/` của các workspace.
+Gỡ lệnh, skill, hook, khối rule, khối gitignore. Không xoá `.workspace/` của các workspace.
 
 ## Test
 
 ```fish
-bash tests/e2e.sh     # chạy trong HOME tạm, không đụng cấu hình thật
+bash tests/e2e.sh            # HOME tạm, không đụng cấu hình thật; VERBOSE=1 để xem lỗi
 ```

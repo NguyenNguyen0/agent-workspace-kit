@@ -8,8 +8,7 @@
 id_rsa*
 id_ed25519*
 .secrets/
+.workspace/
 # File cá nhân của agent
 CLAUDE.local.md
-AGENTS.override.md
 .claude/settings.local.json
-.scratch/

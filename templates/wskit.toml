@@ -1,49 +1,30 @@
-# wskit — cấu hình workspace. File này KHÔNG chứa secret.
-# Tài liệu đầy đủ: README.md của agent-workspace-kit.
+# wskit — cấu hình workspace. Không chứa secret.
 
 [workspace]
 name = "{{name}}"
-# single: một repo (kể cả monorepo) | multi: root không phải git, chứa nhiều repo con
-mode = "{{mode}}"
-# Chỉ dùng cho multi. Để [] thì wskit tự dò các thư mục con có .git
-repos = {{repos}}
+mode = "{{mode}}"   # single: một repo/monorepo | multi: root không phải git, chứa nhiều repo
+repos = {{repos}}   # multi: [] = tự dò thư mục con có .git
 
 [markdown]
-# true: hook chặn agent TẠO file .md mới ngoài allowlist (sửa file cũ vẫn được)
-enforce = true
-# Nơi duy nhất agent được ghi plan/spec tạm. Bị ignore, không commit.
-scratch_dir = ".scratch"
-# Glob kiểu gitignore, tính từ root workspace. ** = nhiều cấp thư mục.
+enforce = true      # hỏi trước khi agent tạo .md mới ngoài allowlist và .workspace/
 allow = [
   "**/README.md",
   "**/CHANGELOG.md",
   "**/CONTRIBUTING.md",
   "**/CLAUDE.md",
   "**/CLAUDE.local.md",
-  "**/AGENTS.md",
   "**/docs/architecture/**",
   "**/docs/adr/**",
   "**/docs/runbooks/**",
   "**/docs/guides/**",
   "**/.claude/**",
-  "**/.agents/**",
-  # Nội dung sản phẩm viết bằng Markdown (bài học, blog...) thì thêm vào đây, vd:
-  # "*/content/**",
+  # {{allow_extra}}
 ]
-# Thư mục bỏ qua khi `wskit md` quét
 ignore_dirs = [".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
-               ".next", ".turbo", ".cache", "coverage", ".agents", ".claude", ".codegraph"]
+               ".next", ".turbo", ".cache", "coverage", ".claude", ".codegraph"]
 
 [secrets]
-# Kho secret, nằm NGOÀI mọi git repo. Đường dẫn tương đối tính từ root workspace.
-dirs = ["{{secrets_dir}}"]
-# File trong dirs[0] mà `wskit sync` nạp vào .claude/settings.local.json (env cho Claude)
-agent_env = "agent.env"
-# Giá trị ngắn hơn ngưỡng này không bị coi là secret khi quét
-min_length = 8
-# Key khớp các pattern này là thông tin công khai (không quét rò rỉ)
+dirs = [".workspace/secrets"]   # thêm thư mục khác nếu cần quét
+agent_env = "agent.env"         # nạp tự động vào mọi lệnh Bash của Claude
+min_length = 8                  # giá trị ngắn hơn không bị coi là secret
 public_keys = ["*_URL", "*_HOST", "*_PORT", "*_USER", "*_USERNAME", "*_EMAIL", "*_REGION"]
-
-[notes]
-# Nơi chuyển ghi chú cá nhân/báo cáo ra khỏi codebase (dùng bởi skill wskit-hygiene)
-# vault = "~/Documents/Obsidian Vault/Projects/{{name}}"

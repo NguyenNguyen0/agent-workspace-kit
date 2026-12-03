@@ -5,15 +5,17 @@ so hooks start fast and need no virtualenv.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
+import shlex
 import subprocess
 import tomllib
 from functools import lru_cache
 from pathlib import Path
 
-CONFIG_NAME = ".wskit.toml"
+WS_DIR = ".workspace"                 # mọi thứ của agent: config, secrets, notes, plans, scratch
+CONFIG_NAME = f"{WS_DIR}/wskit.toml"
+LEGACY_CONFIG = ".wskit.toml"         # bố cục cũ, chuyển bằng `wskit migrate`
 KIT_DIR = Path(__file__).resolve().parent.parent
 
 DEFAULT_PUBLIC_KEYS = ["*_URL", "*_HOST", "*_PORT", "*_USER", "*_USERNAME", "*_EMAIL", "*_REGION"]
@@ -25,21 +27,30 @@ DEFAULT_IGNORE_DIRS = [
 
 # ---------------------------------------------------------------- workspace
 def find_root(start: str | os.PathLike | None) -> Path | None:
-    """Walk up from `start` until a directory containing .wskit.toml is found."""
+    """Walk up from `start` until a workspace root (new or legacy config) is found."""
     if not start:
         return None
     p = Path(start).expanduser().resolve()
     if p.is_file() or not p.exists():
         p = p.parent
     for d in [p, *p.parents]:
-        if (d / CONFIG_NAME).is_file():
+        if (d / CONFIG_NAME).is_file() or (d / LEGACY_CONFIG).is_file():
             return d
     return None
 
 
+def config_path(root: Path) -> Path:
+    new = root / CONFIG_NAME
+    return new if new.is_file() or not (root / LEGACY_CONFIG).is_file() else root / LEGACY_CONFIG
+
+
+def is_legacy(root: Path) -> bool:
+    return config_path(root).name == LEGACY_CONFIG
+
+
 @lru_cache(maxsize=8)
 def load_config(root: Path) -> dict:
-    with open(root / CONFIG_NAME, "rb") as f:
+    with open(config_path(root), "rb") as f:
         cfg = tomllib.load(f)
     cfg.setdefault("workspace", {})
     cfg.setdefault("markdown", {})
@@ -109,8 +120,10 @@ def match_any(rel: str, patterns: list[str]) -> bool:
 
 # ---------------------------------------------------------------- markdown
 def md_allowlist(cfg: dict) -> list[str]:
-    scratch = cfg["markdown"].get("scratch_dir", ".scratch").strip("/")
-    return list(cfg["markdown"].get("allow", [])) + [f"{scratch}/**"]
+    extra = [f"{WS_DIR}/**"]
+    if cfg["markdown"].get("scratch_dir"):  # bố cục cũ
+        extra.append(cfg["markdown"]["scratch_dir"].strip("/") + "/**")
+    return list(cfg["markdown"].get("allow", [])) + extra
 
 
 def iter_markdown(root: Path, cfg: dict):
@@ -124,7 +137,7 @@ def iter_markdown(root: Path, cfg: dict):
 
 # ---------------------------------------------------------------- secrets
 def secret_dirs(cfg: dict, root: Path) -> list[Path]:
-    return [resolve_path(d, root) for d in cfg["secrets"].get("dirs", [".secrets"])]
+    return [resolve_path(d, root) for d in cfg["secrets"].get("dirs", [f"{WS_DIR}/secrets"])]
 
 
 def secret_files(cfg: dict, root: Path) -> list[Path]:
@@ -155,14 +168,13 @@ def parse_env(path: Path) -> dict[str, str]:
             line = line[7:]
         k, v = line.split("=", 1)
         v = v.strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-            v = v[1:-1]
+        if v[:1] in "\"'":
+            try:
+                v = "".join(shlex.split(v))  # giá trị do `wskit secret set` ghi (shlex.quote)
+            except ValueError:
+                v = v.strip("\"'")
         data[k.strip()] = v
     return data
-
-
-def settings_local_path(root: Path) -> Path:
-    return root / ".claude" / "settings.local.json"
 
 
 def collect_secrets(cfg: dict, root: Path) -> dict[str, str]:
@@ -171,12 +183,6 @@ def collect_secrets(cfg: dict, root: Path) -> dict[str, str]:
     min_len = int(cfg["secrets"].get("min_length", 8))
     found: dict[str, str] = {}
     sources = [parse_env(f) for f in secret_files(cfg, root)]
-    sl = settings_local_path(root)
-    if sl.is_file():
-        try:
-            sources.append(json.loads(sl.read_text()).get("env", {}) or {})
-        except (json.JSONDecodeError, OSError):
-            pass
     for src in sources:
         for k, v in src.items():
             if isinstance(v, str) and len(v) >= min_len and not match_any(k, public):
