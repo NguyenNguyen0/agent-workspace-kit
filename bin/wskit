@@ -5,6 +5,7 @@ Lệnh:
   install-global   Cài rule, skill, hook Claude Code, global gitignore (một lần mỗi máy)
   init             Áp quy trình cho một workspace (repo đơn, monorepo, multi-repo)
   migrate          Chuyển workspace bố cục cũ (.wskit.toml, .secrets, .scratch) sang .workspace/
+  profile          Nhiều account Claude: add <tên> | list | rm <tên> (lệnh claude-<tên>)
   secret           set: lưu secret vào kho (giá trị qua stdin) | list: liệt kê tên biến
   sync             Cập nhật khối Workspace trong CLAUDE.md / CLAUDE.local.md
   md               Liệt kê file Markdown nằm ngoài allowlist
@@ -696,6 +697,137 @@ def strip_our_hooks(settings: dict) -> dict:
     return settings
 
 
+# ------------------------------------------------------------------ profile (nhiều account Claude)
+# Mỗi account một thư mục cấu hình (CLAUDE_CONFIG_DIR). `~/.claude` là kho cấu hình chung;
+# profile khác symlink các mục dưới đây về đó. Đăng nhập, lịch sử, cache không bao giờ được chia sẻ.
+SHARED = ["settings.json", "CLAUDE.md", "keybindings.json", "statusline.sh", "skills",
+          "plugins/cache", "plugins/marketplaces", "plugins/known_marketplaces.json", "plugins/installed_plugins.json"]
+PROFILE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def profiles_file(home: Path) -> Path:
+    return home / ".config/wskit/profiles.json"
+
+
+def load_profiles(home: Path) -> dict[str, str]:
+    f = profiles_file(home)
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def save_profiles(home: Path, data: dict[str, str]) -> None:
+    f = profiles_file(home)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def is_hub(home: Path, d: Path) -> bool:
+    return d.resolve() == (home / ".claude").resolve()
+
+
+def write_profile_script(home: Path, name: str, d: Path) -> Path:
+    path = home / ".local/bin" / f"claude-{name}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Hub giữ mặc định (.claude.json nằm ở ~/.claude.json): không đặt CLAUDE_CONFIG_DIR.
+    env = "unset CLAUDE_CONFIG_DIR" if is_hub(home, d) else f"export CLAUDE_CONFIG_DIR={shlex.quote(str(d))}"
+    path.write_text(f"#!/bin/sh\n# wskit profile: {name}\n{env}\nexec claude \"$@\"\n")
+    path.chmod(0o755)
+    return path
+
+
+def link_shared(home: Path, d: Path) -> int:
+    hub, n = home / ".claude", 0
+    for rel in SHARED:
+        src, dst = hub / rel, d / rel
+        if not src.exists():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_symlink():
+            if dst.resolve() == src.resolve():
+                continue
+            dst.unlink()
+        elif dst.exists():
+            dst.rename(dst.with_name(dst.name + ".bak-wskit"))
+        dst.symlink_to(src); n += 1
+    return n
+
+
+def unlink_shared(home: Path, d: Path) -> None:
+    hub = (home / ".claude").resolve()
+    for rel in SHARED:
+        dst = d / rel
+        if dst.is_symlink() and is_within(dst.resolve(), hub):
+            dst.unlink()
+
+
+def sync_profiles(home: Path, uninstall: bool) -> None:
+    for name, dir_ in load_profiles(home).items():
+        d = Path(dir_)
+        script = home / ".local/bin" / f"claude-{name}"
+        if uninstall:
+            script.unlink(missing_ok=True)
+            if not is_hub(home, d):
+                unlink_shared(home, d)
+        else:
+            write_profile_script(home, name, d)
+            if not is_hub(home, d):
+                link_shared(home, d)
+    if load_profiles(home):
+        ok(f"Profile Claude: {', '.join(load_profiles(home))}" + (" (đã gỡ lệnh)" if uninstall else ""))
+
+
+def account_of(home: Path, d: Path) -> str:
+    cfg = home / ".claude.json" if is_hub(home, d) else d / ".claude.json"
+    try:
+        acc = json.loads(cfg.read_text()).get("oauthAccount") or {}
+    except (OSError, json.JSONDecodeError):
+        acc = {}
+    return acc.get("displayName") or acc.get("emailAddress") or ""
+
+
+def cmd_profile(a) -> int:
+    home = Path.home()
+    profiles = load_profiles(home)
+    if a.action == "list":
+        if not profiles:
+            print("Chưa có profile. Thêm: wskit profile add <tên> [--dir ~/.claude]")
+        for name, dir_ in profiles.items():
+            d = Path(dir_)
+            who = account_of(home, d) or "(chưa đăng nhập: chạy lệnh rồi /login)"
+            tag = " [kho cấu hình chung]" if is_hub(home, d) else ""
+            print(f"claude-{name:<10} {who:<28} {d}{tag}")
+        return 0
+    if not a.name or not PROFILE_NAME.match(a.name):
+        print("Cần tên profile hợp lệ (chữ thường, số, - hoặc _), vd `win`.", file=sys.stderr)
+        return 2
+    if a.action == "rm":
+        if a.name not in profiles:
+            print(f"Không có profile {a.name}.", file=sys.stderr)
+            return 2
+        d = Path(profiles.pop(a.name))
+        (home / ".local/bin" / f"claude-{a.name}").unlink(missing_ok=True)
+        if not is_hub(home, d):
+            unlink_shared(home, d)
+        save_profiles(home, profiles)
+        ok(f"Gỡ lệnh claude-{a.name} và symlink. Thư mục {d} (đăng nhập, lịch sử) được giữ nguyên.")
+        return 0
+    d = Path(os.path.expanduser(a.dir)) if a.dir else home / f".claude-{a.name}"
+    d = d if d.is_absolute() else Path.cwd() / d
+    for other, od in profiles.items():
+        if other != a.name and Path(od).resolve() == d.resolve():
+            print(f"Thư mục {d} đã thuộc profile {other}.", file=sys.stderr)
+            return 2
+    d.mkdir(parents=True, exist_ok=True)
+    profiles[a.name] = str(d)
+    save_profiles(home, profiles)
+    script = write_profile_script(home, a.name, d)
+    ok(f"{script}" + (" (kho cấu hình chung, giữ mặc định của Claude)" if is_hub(home, d) else ""))
+    if not is_hub(home, d):
+        ok(f"{link_shared(home, d)} mục chia sẻ mới từ ~/.claude; đăng nhập, lịch sử, cache để riêng")
+        if not account_of(home, d):
+            print(f"\nChạy `claude-{a.name}` rồi /login để đăng nhập account này.")
+    return 0
+
+
 MARKET = "agent-workspace-kit"
 MOD = f"tui-plus@{MARKET}"
 
@@ -831,6 +963,7 @@ def cmd_install_global(a) -> int:
     ok("Hook trong ~/.claude/settings.json" + (" đã gỡ" if a.uninstall else f" (backup: {backup.name})"))
 
     install_claude_config(home, a.uninstall)
+    sync_profiles(home, a.uninstall)
 
     excl = run(["git", "config", "--global", "core.excludesFile"]).stdout.strip()
     if not excl and not a.uninstall:
@@ -876,6 +1009,12 @@ def main() -> int:
     s.add_argument("key", nargs="?")
     s.add_argument("--file", help="file trong kho, mặc định agent.env (vd prod/backend.env)")
     s.set_defaults(fn=cmd_secret)
+
+    s = sub.add_parser("profile", help="nhiều account Claude: add | list | rm")
+    s.add_argument("action", choices=["add", "list", "rm"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--dir", help="thư mục cấu hình, mặc định ~/.claude-<tên>; `~/.claude` cho account đang dùng")
+    s.set_defaults(fn=cmd_profile)
 
     sub.add_parser("sync", help="cập nhật khối Workspace").set_defaults(fn=cmd_sync)
 

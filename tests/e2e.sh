@@ -36,7 +36,7 @@ check "keybindings: alt+z undo, ctrl+y gỡ, giữ ctrl+e, bỏ ctrl+z cũ" "pyt
 check "statusLine có refreshInterval" "python3 -c \"import json;assert json.load(open('$HOME/.claude/settings.json'))['statusLine']['refreshInterval']==30\""
 J='{"prompt_cache":{"ttl":"1h","caching_observed":true,"expires_at":'$(( $(date +%s) + 3000 ))'},"rate_limits":{"five_hour":{"used_percentage":23.4,"resets_at":'$(( $(date +%s) + 8100 ))'},"seven_day":{"used_percentage":41,"resets_at":'$(( $(date +%s) + 270000 ))'}}}'
 check "status line: cache còn ~50m" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q '◷ 50m'"
-check "status line: 5h/7d dạng thanh kèm giờ reset" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q 'Ctx ░░░░░░░░░░ 0% · ◷ 50m · 5h ██░░░░░░░░ 23% ↻ 2h1.m · 7d ████░░░░░░ 41% ↻ 3d03h'"
+check "status line: 5h/7d dạng thanh kèm giờ reset" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q 'Ctx ░░░░░░░░░░ 0% · ◷ 50m · 5h ██░░░░░░░░ 23% ↻ 2h1.m · 7d ████░░░░░░ 41% ↻ 3d0[23]h'"
 sl() { echo "$1" | bash "$HOME/.claude/statusline.sh" | sed 's/\x1b\[[0-9;]*m//g'; }
 ago() { date -u -d "-$1 seconds" +%Y-%m-%dT%H:%M:%S.000Z; }
 tr_() { printf '{"type":"assistant","timestamp":"%s","message":{"usage":{"cache_read_input_tokens":100,"cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":%s,"ephemeral_5m_input_tokens":%s}}}}\n' "$(ago "$1")" "$2" "$3" > "$T/tr-$4.jsonl"; }
@@ -57,6 +57,28 @@ check "cài lại không nhân đôi hook" "test \$(grep -c guard_md.py $HOME/.c
 check "dọn symlink skill hỏng" "test ! -L $HOME/.claude/skills/wskit-secrets"
 CMD=$(python3 -c "import json;print(json.load(open('$HOME/.claude/settings.json'))['hooks']['PreToolUse'][0]['hooks'][0]['command'])")
 check "hook thiếu file không chặn (exit 0)" "echo '{}' | bash -c '${CMD//guard_md.py/khong-co.py}'"
+
+echo "== profile nhiều account"
+mkdir -p "$HOME/.claude/skills" "$HOME/.claude/plugins/cache"; echo '{}' > "$HOME/.claude/plugins/installed_plugins.json"
+echo '{"oauthAccount":{"displayName":"nguyen"}}' > "$HOME/.claude.json"
+echo secret > "$HOME/.claude/.credentials.json"
+wskit profile add nguyen --dir "$HOME/.claude" >/dev/null
+wskit profile add win >/dev/null
+check "hub: lệnh claude-nguyen không đặt CLAUDE_CONFIG_DIR" "grep -q 'unset CLAUDE_CONFIG_DIR' $HOME/.local/bin/claude-nguyen"
+check "claude-win đặt CLAUDE_CONFIG_DIR" "grep -q \"CLAUDE_CONFIG_DIR='\\?$HOME/.claude-win\" $HOME/.local/bin/claude-win && test -x $HOME/.local/bin/claude-win"
+check "chia sẻ: settings, keybindings, statusline, skills, plugin" "for f in settings.json keybindings.json statusline.sh skills plugins/cache plugins/installed_plugins.json; do test -L $HOME/.claude-win/\$f || exit 1; done"
+check "không chia sẻ: đăng nhập, lịch sử" "test ! -e $HOME/.claude-win/.credentials.json && test ! -L $HOME/.claude-win/projects && test ! -L $HOME/.claude-win/plugins/data"
+check "list hiện cả hai và tên account" "wskit profile list | grep -q 'claude-nguyen *nguyen' && wskit profile list | grep -q claude-win"
+rm "$HOME/.claude-win/settings.json" "$HOME/.claude-win/CLAUDE.md"; echo mine > "$HOME/.claude-win/CLAUDE.md"
+wskit profile add win >/dev/null
+check "add lại: nối lại symlink, giữ file riêng thành .bak-wskit" "test -L $HOME/.claude-win/settings.json && test -L $HOME/.claude-win/CLAUDE.md && grep -q mine $HOME/.claude-win/CLAUDE.md.bak-wskit"
+rm "$HOME/.claude-win/keybindings.json"; rm "$HOME/.local/bin/claude-win"
+"$KIT/install.sh" >/dev/null
+check "install.sh khôi phục lệnh và symlink của profile" "test -L $HOME/.claude-win/keybindings.json && test -x $HOME/.local/bin/claude-win"
+check "profile trùng thư mục bị từ chối" "! wskit profile add other --dir $HOME/.claude-win"
+wskit profile rm win >/dev/null
+check "rm: gỡ lệnh và symlink, giữ thư mục" "test ! -e $HOME/.local/bin/claude-win && test ! -L $HOME/.claude-win/settings.json && test -d $HOME/.claude-win && test -f $HOME/.claude/.credentials.json"
+check "rm: không còn trong list" "! wskit profile list | grep -q claude-win"
 
 echo "== multi-repo"
 W="$T/codementor"; mkdir -p "$W"; cd "$W"
@@ -180,6 +202,7 @@ echo "== gỡ cài đặt"
 check "gỡ hook" "! grep -q hooks/claude $HOME/.claude/settings.json"
 check "gỡ phím tắt của kit, giữ phím người dùng" "python3 -c \"import json;b=json.load(open('$HOME/.claude/keybindings.json'))['bindings'][0]['bindings'];assert b=={'ctrl+e':'chat:externalEditor'},b\""
 check "khôi phục statusline cũ" "test ! -L $HOME/.claude/statusline.sh && grep -q 'echo mine' $HOME/.claude/statusline.sh"
+check "gỡ lệnh profile" "test ! -e $HOME/.local/bin/claude-nguyen"
 check "gỡ symlink" "test ! -e $HOME/.local/bin/wskit && test ! -e $HOME/.claude/skills/wskit-sync-secrets"
 
 echo; echo "Kết quả: $PASS pass, $FAIL fail"

@@ -100,6 +100,27 @@ Giới hạn:
 - Redo mất khi gõ thêm, và con trỏ về vị trí lúc trước khi hoàn tác.
 - Chưa làm toast "chờ duyệt quyền": mod API chưa có sự kiện cho việc này.
 
+## Nhiều account Claude
+
+Mỗi account một thư mục cấu hình (`CLAUDE_CONFIG_DIR`), chạy bằng lệnh `claude-<tên>`:
+
+```fish
+wskit profile add nguyen --dir ~/.claude   # account đang dùng: kho cấu hình chung, giữ mặc định của Claude
+wskit profile add win                      # tạo ~/.claude-win, rồi chạy `claude-win` và /login
+wskit profile list                         # lệnh, tên account đã đăng nhập, thư mục
+wskit profile rm win                       # gỡ lệnh và symlink, giữ nguyên đăng nhập và lịch sử
+```
+
+| Dùng chung (symlink về `~/.claude`) | Để riêng từng account |
+|---|---|
+| `settings.json` (hook, status line, quyền, model, plugin đang bật), `CLAUDE.md`, `keybindings.json`, `statusline.sh`, `skills/`, `plugins/cache`, `plugins/marketplaces`, `plugins/known_marketplaces.json`, `plugins/installed_plugins.json` | `.credentials.json`, `.claude.json`, `projects/`, `sessions/`, `history.jsonl`, `plans/`, `file-history/`, `session-env/`, `shell-snapshots/`, `paste-cache/`, `stats-cache.json`, `telemetry/`, `state/`, `backups/`, `cache/`, `chrome/`, `ide/`, `plugins/data`, cờ `.caveman-active` `.ponytail-active` |
+
+- `install.sh` chạy lại thì nối lại lệnh và symlink cho mọi profile. File riêng đã có sẵn ở chỗ symlink được đổi tên `.bak-wskit`.
+- Plugin cần đăng nhập (vercel, supabase, cloudflare): mã nguồn dùng chung, token nằm trong `.credentials.json` nên mỗi account tự `/mcp` đăng nhập. Danh sách plugin đang bật là chung, vì `settings.json` dùng chung.
+- Tên account trên status line lấy theo `CLAUDE_CONFIG_DIR`, nên luôn là account đang chạy. Cache và hạn mức 5h/7d cũng theo từng account.
+- `claude-nguyen` cố ý không đặt `CLAUDE_CONFIG_DIR`: account mặc định lưu `.claude.json` ở `~/.claude.json`, đặt biến sẽ làm Claude tìm sai chỗ và coi như chưa đăng nhập.
+- Không chuyển account giữa phiên: thư mục cấu hình cố định theo tiến trình. Hai phiên hai account chạy song song được.
+
 ## Giới hạn
 
 - Hook là lưới an toàn, không phải sandbox. Lớp git mới là chốt chặn.
