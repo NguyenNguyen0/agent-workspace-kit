@@ -36,17 +36,20 @@ check "keybindings: alt+z undo, ctrl+y gỡ, giữ ctrl+e, bỏ ctrl+z cũ" "pyt
 check "statusLine có refreshInterval" "python3 -c \"import json;assert json.load(open('$HOME/.claude/settings.json'))['statusLine']['refreshInterval']==30\""
 J='{"prompt_cache":{"ttl":"1h","caching_observed":true,"expires_at":'$(( $(date +%s) + 3000 ))'},"rate_limits":{"five_hour":{"used_percentage":23.4,"resets_at":'$(( $(date +%s) + 8100 ))'},"seven_day":{"used_percentage":41,"resets_at":'$(( $(date +%s) + 270000 ))'}}}'
 check "status line: cache còn ~50m" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q '◷ 50m'"
-check "status line: 5h/7d dạng thanh kèm giờ reset" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q '5h \\[//········\\] 23% ↻ 2h1.m · 7d \\[////······\\] 41% ↻ 3d03h'"
-sl() { echo "$1" | XDG_CACHE_HOME="${2:-$HOME/.cache}" bash "$HOME/.claude/statusline.sh" | sed 's/\x1b\[[0-9;]*m//g'; }
+check "status line: 5h/7d dạng thanh kèm giờ reset" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q 'Ctx ░░░░░░░░░░ 0% · ◷ 50m · 5h ██░░░░░░░░ 23% ↻ 2h1.m · 7d ████░░░░░░ 41% ↻ 3d03h'"
+sl() { echo "$1" | bash "$HOME/.claude/statusline.sh" | sed 's/\x1b\[[0-9;]*m//g'; }
+ago() { date -u -d "-$1 seconds" +%Y-%m-%dT%H:%M:%S.000Z; }
+tr_() { printf '{"type":"assistant","timestamp":"%s","message":{"usage":{"cache_read_input_tokens":100,"cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":%s,"ephemeral_5m_input_tokens":%s}}}}\n' "$(ago "$1")" "$2" "$3" > "$T/tr-$4.jsonl"; }
+tr_ 600 10 0 1h; tr_ 60 0 10 5m; tr_ 7200 10 0 old
 J1='{"model":{"display_name":"Opus 5.5"},"effort":{"level":"medium"}}'
-J2='{"context_window":{"used_percentage":38},"cost":{"total_duration_ms":5264069}}'
-J3='{"session_id":"sid1"}'
-mkdir -p "$T/xdg/wskit"; echo '{"ttl":"1h","expires_at":'$(( $(date +%s) + 3000 ))'}' > "$T/xdg/wskit/cache-sid1.json"
-check "status line: model kèm effort" 'sl "$J1" | grep -q "Opus 5.5/Medium"'
-check "status line: thanh ctx và nhãn session" 'sl "$J2" | grep -q "ctx \[///·······\] 38% · session 1h27m"'
-check "status line: cache từ file của mod (theo session_id)" 'sl "$J3" "$T/xdg" | grep -q "◷ 50m"'
+J2='{"context_window":{"used_percentage":38},"cost":{"total_cost_usd":7.65,"total_duration_ms":5264069}}'
+check "status line: model kèm effort" 'sl "$J1" | grep -q "^Opus 5.5/Medium"'
+check "status line: dòng 2 Ctx, dòng 3 cost và session" 'sl "$J2" | sed -n 2p | grep -q "^Ctx ███░░░░░░░ 38%$" && sl "$J2" | sed -n 3p | grep -q "^\$7.65 · session 1h27m"'
+check "status line: cache từ transcript, tầng 1h (còn ~50m)" 'sl "{\"transcript_path\":\"$T/tr-1h.jsonl\"}" | grep -q "◷ 50m"'
+check "status line: cache từ transcript, tầng 5m (còn ~4m)" 'sl "{\"transcript_path\":\"$T/tr-5m.jsonl\"}" | grep -q "◷ 4m"'
+check "status line: cache từ transcript đã nguội" 'sl "{\"transcript_path\":\"$T/tr-old.jsonl\"}" | grep -q "◷ cold"'
 check "status line: cache nguội" "echo '{\"prompt_cache\":{\"ttl\":\"5m\",\"caching_observed\":true}}' | bash $HOME/.claude/statusline.sh | grep -q 'cold'"
-check "status line chạy được" "echo '{}' | bash $HOME/.claude/statusline.sh | grep -q ctx"
+check "status line chạy được" "echo '{}' | bash $HOME/.claude/statusline.sh | grep -q Ctx"
 command -v claude >/dev/null && check "mod tui-plus đã cài" "claude plugin list 2>&1 | grep -q tui-plus"
 ln -s "$KIT/skills/khong-con" "$HOME/.claude/skills/wskit-secrets"
 "$KIT/install.sh" >/dev/null
