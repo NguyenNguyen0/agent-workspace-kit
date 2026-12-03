@@ -22,6 +22,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -695,6 +696,83 @@ def strip_our_hooks(settings: dict) -> dict:
     return settings
 
 
+MARKET = "agent-workspace-kit"
+MOD = f"tui-plus@{MARKET}"
+
+
+def install_claude_config(home: Path, uninstall: bool) -> None:
+    """Status line, keybindings và mod TUI trong claude/ của kit → ~/.claude."""
+    cdir = home / ".claude"
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    # status line: symlink tới kit; file cũ không phải symlink thì giữ bản .bak-wskit
+    link, src = cdir / "statusline.sh", KIT / "claude/statusline.sh"
+    if uninstall:
+        if link.is_symlink() and is_within(link.resolve(), KIT):
+            link.unlink(); ok("Gỡ ~/.claude/statusline.sh")
+            bak = link.with_name("statusline.sh.bak-wskit")
+            if bak.exists():
+                bak.rename(link); ok("Khôi phục statusline.sh cũ")
+    else:
+        if link.exists() and not link.is_symlink():
+            shutil.copy(link, link.with_name("statusline.sh.bak-wskit"))
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(src); ok("~/.claude/statusline.sh → claude/statusline.sh")
+
+    sp = cdir / "settings.json"
+    settings = json.loads(sp.read_text()) if sp.exists() else {}
+    cmd = 'bash "$HOME/.claude/statusline.sh"'
+    if not uninstall and settings.get("statusLine", {}).get("command") != cmd:
+        settings["statusLine"] = {"type": "command", "command": cmd}
+        sp.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+        ok("statusLine trong settings.json")
+
+    # keybindings: gộp theo context, giữ phím khác của người dùng
+    kp = cdir / "keybindings.json"
+    mine = json.loads((KIT / "claude/keybindings.json").read_text())
+    cur = json.loads(kp.read_text()) if kp.exists() else {k: v for k, v in mine.items() if k != "bindings"} | {"bindings": []}
+    for block in mine["bindings"]:
+        have = next((b for b in cur["bindings"] if b.get("context") == block["context"]), None)
+        if uninstall:
+            if have:
+                for k, v in block["bindings"].items():
+                    if have["bindings"].get(k, object()) == v:
+                        have["bindings"].pop(k)
+        elif have:
+            have["bindings"].update(block["bindings"])
+        else:
+            cur["bindings"].append(json.loads(json.dumps(block)))
+    cur["bindings"] = [b for b in cur["bindings"] if b.get("bindings")]
+    if cur["bindings"] or not uninstall:
+        kp.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\n")
+    elif kp.exists():
+        kp.unlink()
+    ok("keybindings.json: ctrl+z hoàn tác, ctrl+y thuộc mod" if not uninstall else "Gỡ phím tắt khỏi keybindings.json")
+
+    # mod tui-plus qua marketplace trỏ vào repo kit
+    if not shutil.which("claude"):
+        warn("Không thấy lệnh `claude`, bỏ qua cài mod tui-plus")
+        return
+    env = {**os.environ, "HOME": str(home)}
+    def cc(*args):
+        return subprocess.run(["claude", "plugin", *args], capture_output=True, text=True, env=env)
+    if uninstall:
+        cc("uninstall", MOD); cc("marketplace", "remove", MARKET); ok("Gỡ mod tui-plus")
+        return
+    if MARKET not in cc("marketplace", "list").stdout:
+        r = cc("marketplace", "add", str(KIT))
+        if r.returncode:
+            warn("Không thêm được marketplace: " + (r.stderr or r.stdout).strip()[:200]); return
+    else:
+        cc("marketplace", "update", MARKET)
+    r = cc("install", MOD)
+    if r.returncode and "already" not in (r.stdout + r.stderr).lower():
+        warn("Không cài được mod tui-plus: " + (r.stderr or r.stdout).strip()[:200])
+    else:
+        ok("Mod tui-plus (Ctrl+Y, dải trạng thái, /panel, toast)")
+
+
 def cmd_install_global(a) -> int:
     home = Path.home()
     head(("Gỡ" if a.uninstall else "Cài") + f" agent-workspace-kit từ {KIT}")
@@ -748,6 +826,8 @@ def cmd_install_global(a) -> int:
     sp.parent.mkdir(parents=True, exist_ok=True)
     sp.write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
     ok("Hook trong ~/.claude/settings.json" + (" đã gỡ" if a.uninstall else f" (backup: {backup.name})"))
+
+    install_claude_config(home, a.uninstall)
 
     excl = run(["git", "config", "--global", "core.excludesFile"]).stdout.strip()
     if not excl and not a.uninstall:

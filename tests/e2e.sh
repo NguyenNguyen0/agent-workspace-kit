@@ -19,6 +19,9 @@ echo "== install-global"
 echo '<!-- wskit:begin -->
 old codex rule
 <!-- wskit:end -->' > "$HOME/.codex/AGENTS.md"
+mkdir -p "$HOME/.claude"
+echo 'echo mine' > "$HOME/.claude/statusline.sh"
+echo '{"bindings":[{"context":"Chat","bindings":{"ctrl+e":"chat:externalEditor"}}]}' > "$HOME/.claude/keybindings.json"
 "$KIT/install.sh" >/dev/null
 check "wskit trên PATH" "command -v wskit"
 check "4 hook đăng ký" "test \$(grep -c 'hooks/claude/' $HOME/.claude/settings.json) -eq 4"
@@ -27,6 +30,11 @@ check "rule import" "grep -q '@$KIT/rules/agent-workspace.md' $HOME/.claude/CLAU
 check "gỡ rule Codex cũ" "! grep -q 'old codex rule' $HOME/.codex/AGENTS.md"
 check "skill sync-secrets" "test -L $HOME/.claude/skills/wskit-sync-secrets"
 check "global gitignore .workspace/" "grep -q '^.workspace/' $HOME/.config/git/ignore"
+check "status line symlink, giữ bản cũ" "test -L $HOME/.claude/statusline.sh && grep -q 'echo mine' $HOME/.claude/statusline.sh.bak-wskit"
+check "statusLine trong settings" "grep -q statusline.sh $HOME/.claude/settings.json"
+check "keybindings: ctrl+z undo, ctrl+y gỡ, giữ ctrl+e" "python3 -c \"import json;b=json.load(open('$HOME/.claude/keybindings.json'))['bindings'][0]['bindings'];assert b['ctrl+z']=='chat:undo' and b['ctrl+y'] is None and b['ctrl+e']\""
+check "status line chạy được" "echo '{}' | bash $HOME/.claude/statusline.sh | grep -q ctx"
+command -v claude >/dev/null && check "mod tui-plus đã cài" "claude plugin list 2>&1 | grep -q tui-plus"
 ln -s "$KIT/skills/khong-con" "$HOME/.claude/skills/wskit-secrets"
 "$KIT/install.sh" >/dev/null
 check "cài lại không nhân đôi hook" "test \$(grep -c guard_md.py $HOME/.claude/settings.json) -eq 1"
@@ -154,6 +162,8 @@ check "doctor không lỗi sau migrate" "wskit doctor > $T/doc2.txt && ! grep -q
 echo "== gỡ cài đặt"
 "$KIT/install.sh" --uninstall >/dev/null
 check "gỡ hook" "! grep -q hooks/claude $HOME/.claude/settings.json"
+check "gỡ phím tắt của kit, giữ phím người dùng" "python3 -c \"import json;b=json.load(open('$HOME/.claude/keybindings.json'))['bindings'][0]['bindings'];assert b=={'ctrl+e':'chat:externalEditor'},b\""
+check "khôi phục statusline cũ" "test ! -L $HOME/.claude/statusline.sh && grep -q 'echo mine' $HOME/.claude/statusline.sh"
 check "gỡ symlink" "test ! -e $HOME/.local/bin/wskit && test ! -e $HOME/.claude/skills/wskit-sync-secrets"
 
 echo; echo "Kết quả: $PASS pass, $FAIL fail"

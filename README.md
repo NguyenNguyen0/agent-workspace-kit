@@ -1,9 +1,10 @@
 # agent-workspace-kit
 
-Quy trình dùng lại cho mọi project làm việc với Claude Code:
+Repo chứa toàn bộ cấu hình Claude Code của tôi và công cụ đi kèm, cài một lần bằng `./install.sh`:
 
-1. Agent có chỗ riêng cho plan, ghi chú, nháp, secret (`.workspace/`), không rải `.md` khắp codebase.
-2. Agent dùng được secret để debug (SSH/EC2, DB, API) mà secret không lọt lên git.
+1. **Quy trình workspace:** agent có chỗ riêng cho plan, ghi chú, nháp, secret (`.workspace/`), không rải `.md` khắp codebase.
+2. **Secret:** agent dùng được secret để debug (SSH/EC2, DB, API) mà secret không lọt lên git.
+3. **DX của CLI (`claude/`):** status line, phím tắt, mod TUI (xem mục [Cấu hình Claude Code](#cấu-hình-claude-code)).
 
 Nguyên tắc: **lúc agent làm việc chỉ hỏi hoặc nhắc, chặn cứng đặt ở git** (pre-commit, pre-push).
 
@@ -76,6 +77,26 @@ Repo dùng husky/lefthook (`core.hooksPath`): thêm `wskit precommit` và `wskit
 - `wskit-sync-secrets`: dùng secret, lưu secret mới (`wskit secret set`, `~/.ssh/config`, `.workspace/notes/infra.md`) để lần sau khỏi đọc lại, xử lý khi lộ.
 - `wskit-init`: init hoặc migrate workspace.
 - `wskit-hygiene`: phân loại và dọn `.md` thừa, plan cũ.
+
+## Cấu hình Claude Code
+
+Thư mục `claude/`, `install.sh` nối vào `~/.claude` (chạy lại bao nhiêu lần cũng được, gỡ bằng `--uninstall`):
+
+| File | Nối vào | Làm gì |
+|---|---|---|
+| `claude/statusline.sh` | `~/.claude/statusline.sh` (symlink; bản cũ giữ ở `.bak-wskit`) | 2 dòng: model · thư mục · nhánh git `+staged ~sửa ?mới`; thanh context (xanh/vàng/đỏ) · cost · thời gian · badge ponytail/caveman. Cần `jq`, `git` |
+| `claude/keybindings.json` | gộp vào `~/.claude/keybindings.json` | `ctrl+z` = hoàn tác trong ô nhập (thay vì tạm dừng), `ctrl+y` giao cho mod |
+| `claude/mods/tui-plus/` | cài qua marketplace `agent-workspace-kit` (đọc thẳng từ repo) | `ctrl+y` làm lại; dải trên ô nhập (todo, file đã sửa, agent nền); `/panel` mở panel Session; `/redo`; toast khi lượt chạy ≥ 60 giây; ô context cạnh ô nhập |
+
+Sửa mod xong: `/reload-plugins` trong Claude Code, không cần cài lại. Kiểm tra: `claude plugin validate claude/mods/tui-plus`, `claude plugin test claude/mods/tui-plus`.
+
+Giới hạn:
+- Chỉ dùng ký tự Unicode chuẩn (`⎇ █ ░ ✓ ◐ ○`), không cần Nerd Font, không emoji. Nếu font không có `⎇`, sửa trong `statusline.sh`.
+- Panel Session dựng sidebar bên cạnh transcript chỉ ở chế độ toàn màn hình; ở chế độ thường nó mở ngay trong luồng chat. Ô context cạnh ô nhập cũng chỉ có ở toàn màn hình.
+- Số dòng +/− của panel là số dòng trong `old_string`/`new_string` của các lần Edit/Write trong phiên, không phải `git diff`.
+- `ctrl+z` thành hoàn tác phụ thuộc terminal gửi byte phím cho ứng dụng (chế độ raw). Nếu vẫn bị tạm dừng tiến trình, dùng `/redo` và phím hoàn tác mặc định `ctrl+_`.
+- Redo mất khi gõ thêm, và con trỏ về vị trí lúc trước khi hoàn tác.
+- Chưa làm toast "chờ duyệt quyền": mod API chưa có sự kiện cho việc này.
 
 ## Giới hạn
 

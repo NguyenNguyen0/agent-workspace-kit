@@ -1,0 +1,7 @@
+{
+  "name": "agent-workspace-kit",
+  "owner": { "name": "nguyennguyen0" },
+  "plugins": [
+    { "name": "tui-plus", "source": "./claude/mods/tui-plus", "description": "Ctrl+Y redo, dải trạng thái, panel Session, toast" }
+  ]
+}

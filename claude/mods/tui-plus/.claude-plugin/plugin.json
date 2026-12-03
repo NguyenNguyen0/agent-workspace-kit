@@ -1,0 +1,1 @@
+{ "name": "tui-plus", "version": "0.1.0", "description": "Ctrl+Y làm lại, dải trạng thái trên ô nhập, panel Session (/panel), toast khi xong lượt dài", "types": "./types/index.d.ts" }
