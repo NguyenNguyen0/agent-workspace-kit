@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 // Events the typed `$` does not list (prompt.edit, prompt.change) are raised through this view.
 type Call = (e: unknown) => Promise<unknown>
-type Raw = { prompt: { edit: Call; change: Call }; command: { run: Call } }
+type Raw = { prompt: { edit: Call; change: Call }; command: { run: Call }; session: { measure: Call } }
 const raw = ($: unknown) => $ as Raw
 const redo = ($: unknown) =>
   raw($).command.run({ command: 'redo', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
@@ -59,4 +59,26 @@ test('the band counts edited files and done todos', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /Todo 1\/2/ }))?.text).toBeDefined()
   expect((await ui.find({ type: 'Text', text: /\+2/ }))?.text).toBe('+2')
   await ui.unmount()
+})
+
+test('the prompt cache expiry is written for the status line', async ($, on) => {
+  const written: { path: string; text: string }[] = []
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', (_, e) => {
+    written.push({ path: e.path, text: e.text })
+    return { value: { isSet: true, version: 1 } }
+  })
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+
+  await raw($).session.measure({
+    context: { window: 1000000, percent: 38 },
+    rateLimits: [],
+    changed: ['promptCache'],
+    promptCache: { isWarm: true, ttl: '1h', expiresAt: 1_800_000_000_000 },
+  })
+
+  expect(written).toEqual([
+    { path: '/home/u/.cache/wskit/cache-s1.json', text: '{"ttl":"1h","expires_at":1800000000}' },
+  ])
 })

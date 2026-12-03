@@ -24,6 +24,16 @@ async function doRedo($: EngineInterface): Promise<boolean> {
   return true
 }
 
+// The CLI's status line input has no prompt_cache here, so hand the cache expiry to
+// claude/statusline.sh through a file named by the session id.
+async function bridgeCache($: EngineInterface, cache: { ttl: string; expiresAt?: number } | undefined) {
+  if (!cache) return
+  const base = (await $.env.get('XDG_CACHE_HOME')) ?? `${(await $.env.get('HOME')) ?? ''}/.cache`
+  const id = await $.session.id()
+  const expires = cache.expiresAt === undefined ? null : Math.floor(cache.expiresAt / 1000)
+  await $.fs.write(`${base}/wskit/cache-${id}.json`, JSON.stringify({ ttl: cache.ttl, expires_at: expires }))
+}
+
 async function track($: EngineInterface, path: string, add: number, del: number) {
   await update($, files, list => {
     const one = list.find(f => f.path === path)
@@ -131,10 +141,11 @@ export const register: Register = on => {
     )
   })
 
-  // ---- context cell beside the prompt (fullscreen only) ------------------
+  // ---- context cell beside the prompt (fullscreen only); cache bridge -----
   let pct: number | undefined
-  on('session.measure', ($, e, next) => {
+  on('session.measure', async ($, e, next) => {
     pct = e.context.percent
+    if (e.changed.includes('promptCache')) await bridgeCache($, e.promptCache)
     return next(e)
   })
   on('ui.render', { component: 'BesidePrompt' }, ($, e, next) => {
