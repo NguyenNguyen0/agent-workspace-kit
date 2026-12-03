@@ -84,7 +84,7 @@ Thư mục `claude/`, `install.sh` nối vào `~/.claude` (chạy lại bao nhi�
 
 | File | Nối vào | Làm gì |
 |---|---|---|
-| `claude/statusline.sh` | `~/.claude/statusline.sh` (symlink; bản cũ giữ ở `.bak-wskit`) | 2 dòng: model · thư mục · nhánh git `+staged ~sửa ?mới` · tên tài khoản; thanh context · cost · thời gian · `◷ 52m` (phút còn lại trước khi prompt cache nguội, 60m → 0m) · `5h 23%` `7d 41%` (hạn mức gói) · badge ponytail/caveman. Màu xanh/vàng/đỏ theo mức dùng. Cache và hạn mức chỉ hiện khi CLI cung cấp. Tự làm mới mỗi 30 giây (`refreshInterval`). Cần `jq`, `git` |
+| `claude/statusline.sh` | `~/.claude/statusline.sh` (symlink; bản cũ giữ ở `.bak-wskit`) | 2 dòng: model · thư mục · nhánh git `+staged ~sửa ?mới` · tên tài khoản; thanh context · cost · thời gian · `◷ 52m` (phút còn lại trước khi prompt cache nguội, 60m → 0m) · badge ponytail/caveman. Dòng 3 (chỉ khi có hạn mức gói): `5h ██░░░░░░░░ 23% ↻ 2h15m · 7d █████████░ 91% ↻ 3d03h`, thanh giống thanh context, `↻` là thời gian còn lại đến lần reset. Màu xanh/vàng/đỏ theo mức dùng. Cache và hạn mức chỉ hiện khi CLI cung cấp. Tự làm mới mỗi 30 giây (`refreshInterval`). Cần `jq`, `git` |
 | `claude/keybindings.json` | gộp vào `~/.claude/keybindings.json` | `alt+z` = hoàn tác trong ô nhập, `ctrl+y` bỏ phím mặc định (chọn model mới hơn) để mod dùng làm lại |
 | `claude/mods/tui-plus/` | cài qua marketplace `agent-workspace-kit` (đọc thẳng từ repo) | `ctrl+y` / `alt+y` làm lại; dải trên ô nhập (todo, file đã sửa, agent nền); `/panel` mở panel Session; `/redo`; toast khi lượt chạy ≥ 60 giây; ô context cạnh ô nhập |
 

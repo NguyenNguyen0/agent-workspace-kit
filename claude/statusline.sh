@@ -12,7 +12,6 @@ cost=$(q .cost.total_cost_usd)
 ms=$(q .cost.total_duration_ms); ms=${ms:-0}
 
 C=$'\033[36m'; G=$'\033[32m'; Y=$'\033[33m'; R=$'\033[31m'; D=$'\033[2m'; Z=$'\033[0m'
-f=$((pct / 10)); [ "$f" -gt 10 ] && f=10
 rep() { local o="" i; for ((i = 0; i < $2; i++)); do o+=$1; done; printf '%s' "$o"; }
 
 now=$(date +%s)
@@ -36,11 +35,20 @@ if [ -n "$ttl" ] && [ "$obs" != false ]; then
   fi
 fi
 
-# Hạn mức gói: 5 giờ và 7 ngày (chỉ có với gói Pro/Max)
+# Thanh 10 ô theo mức dùng, cùng kiểu cho context và hạn mức gói
+meter() { local p=$1 n; n=$((p / 10)); [ "$n" -gt 10 ] && n=10; printf '%s%s%s%s%s' "$(lvl "$p")" "$(rep █ $n)" "$D" "$(rep ░ $((10 - n)))" "$Z"; }
+# 7260 → 2h01m, 270000 → 3d03h
+dur() { local t=$1; if [ "$t" -ge 86400 ]; then printf '%dd%02dh' $((t / 86400)) $((t % 86400 / 3600)); elif [ "$t" -ge 3600 ]; then printf '%dh%02dm' $((t / 3600)) $((t % 3600 / 60)); else printf '%dm' $((t / 60)); fi; }
+
+# Hạn mức gói: cửa sổ 5 giờ và 7 ngày kèm thời gian reset (chỉ có với gói Pro/Max)
 limits=""
 for w in "five_hour:5h" "seven_day:7d"; do
   p=$(q ".rate_limits.${w%%:*}.used_percentage"); p=${p%.*}
-  [ -n "$p" ] && limits+=" ${D}·${Z} ${w##*:} $(lvl "$p")${p}%${Z}"
+  [ -n "$p" ] || continue
+  rs=$(q ".rate_limits.${w%%:*}.resets_at"); rs=${rs%.*}
+  seg="${w##*:} $(meter "$p") ${p}%"
+  [ -n "$rs" ] && [ "$rs" -gt "$now" ] && seg+=" ${D}↻ $(dur $((rs - now)))${Z}"
+  limits+="${limits:+ ${D}·${Z} }$seg"
 done
 
 git_part=""
@@ -66,9 +74,8 @@ done
 line1="${C}${model}${Z} ${D}·${Z} ${dir##*/}${git_part}"
 [ -n "$acct" ] && line1+=" ${D}· ${acct}${Z}"
 printf '%s\n' "$line1"
-col=$(lvl "$pct")
-bar="${col}$(rep █ $f)${D}$(rep ░ $((10 - f)))${Z}"
-line2="${bar} ${pct}% ctx"
+line2="$(meter "$pct") ${pct}% ctx"
 [ -n "$cost" ] && line2+=" ${D}·${Z} ${Y}$(LC_ALL=C printf '$%.2f' "$cost")${Z}"
-line2+=" ${D}·${Z} $((ms / 60000))m${cache}${limits}"
+line2+=" ${D}·${Z} $((ms / 60000))m${cache}"
 printf '%s\n' "${line2}${badges}"
+if [ -n "$limits" ]; then printf '%s\n' "$limits"; fi

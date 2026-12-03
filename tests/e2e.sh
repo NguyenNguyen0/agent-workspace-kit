@@ -34,8 +34,9 @@ check "status line symlink, giữ bản cũ" "test -L $HOME/.claude/statusline.s
 check "statusLine trong settings" "grep -q statusline.sh $HOME/.claude/settings.json"
 check "keybindings: alt+z undo, ctrl+y gỡ, giữ ctrl+e, bỏ ctrl+z cũ" "python3 -c \"import json;b=json.load(open('$HOME/.claude/keybindings.json'))['bindings'][0]['bindings'];assert b['alt+z']=='chat:undo' and b['ctrl+y'] is None and b['ctrl+e'] and 'ctrl+z' not in b,b\""
 check "statusLine có refreshInterval" "python3 -c \"import json;assert json.load(open('$HOME/.claude/settings.json'))['statusLine']['refreshInterval']==30\""
-J='{"prompt_cache":{"ttl":"1h","caching_observed":true,"expires_at":'$(( $(date +%s) + 3000 ))'},"rate_limits":{"five_hour":{"used_percentage":23.4},"seven_day":{"used_percentage":41}}}'
-check "status line: cache còn ~50m, 5h, 7d" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\x1b\[[0-9;]*m//g' | grep -q '◷ 50m · 5h 23% · 7d 41%'"
+J='{"prompt_cache":{"ttl":"1h","caching_observed":true,"expires_at":'$(( $(date +%s) + 3000 ))'},"rate_limits":{"five_hour":{"used_percentage":23.4,"resets_at":'$(( $(date +%s) + 8100 ))'},"seven_day":{"used_percentage":41,"resets_at":'$(( $(date +%s) + 270000 ))'}}}'
+check "status line: cache còn ~50m" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q '◷ 50m'"
+check "status line: 5h/7d dạng thanh kèm giờ reset" "echo '$J' | bash $HOME/.claude/statusline.sh | sed 's/\\x1b\\[[0-9;]*m//g' | grep -q '5h ██░░░░░░░░ 23% ↻ 2h1.m · 7d ████░░░░░░ 41% ↻ 3d03h'"
 check "status line: cache nguội" "echo '{\"prompt_cache\":{\"ttl\":\"5m\",\"caching_observed\":true}}' | bash $HOME/.claude/statusline.sh | grep -q 'cold'"
 check "status line chạy được" "echo '{}' | bash $HOME/.claude/statusline.sh | grep -q ctx"
 command -v claude >/dev/null && check "mod tui-plus đã cài" "claude plugin list 2>&1 | grep -q tui-plus"
