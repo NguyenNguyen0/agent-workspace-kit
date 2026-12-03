@@ -66,9 +66,13 @@ wskit profile add nguyen --dir "$HOME/.claude" >/dev/null
 wskit profile add win >/dev/null
 check "hub: lệnh claude-nguyen không đặt CLAUDE_CONFIG_DIR" "grep -q 'unset CLAUDE_CONFIG_DIR' $HOME/.local/bin/claude-nguyen"
 check "claude-win đặt CLAUDE_CONFIG_DIR" "grep -q \"CLAUDE_CONFIG_DIR='\\?$HOME/.claude-win\" $HOME/.local/bin/claude-win && test -x $HOME/.local/bin/claude-win"
-check "chia sẻ: settings, keybindings, statusline, skills, plugin" "for f in settings.json keybindings.json statusline.sh skills plugins/cache plugins/installed_plugins.json; do test -L $HOME/.claude-win/\$f || exit 1; done"
-check "không chia sẻ: đăng nhập, lịch sử" "test ! -e $HOME/.claude-win/.credentials.json && test ! -L $HOME/.claude-win/projects && test ! -L $HOME/.claude-win/plugins/data"
+check "chia sẻ: settings, keybindings, statusline, skills, plugin" "for f in settings.json keybindings.json statusline.sh skills plugins/cache; do test -L $HOME/.claude-win/\$f || exit 1; done"
+check "không chia sẻ: đăng nhập, lịch sử, installed_plugins" "test ! -e $HOME/.claude-win/.credentials.json && test ! -L $HOME/.claude-win/projects && test ! -L $HOME/.claude-win/plugins/data && test ! -L $HOME/.claude-win/plugins/installed_plugins.json"
 check "list hiện cả hai và tên account" "wskit profile list | grep -q 'claude-nguyen *nguyen' && wskit profile list | grep -q claude-win"
+rm "$HOME/.claude-win/settings.json"; echo '{"own":1}' > "$HOME/.claude-win/settings.json"
+check "doctor cảnh báo symlink bị thay bằng file riêng" "wskit doctor | grep -q 'claude-win: settings.json'"
+wskit profile sync >/dev/null
+check "profile sync nối lại, giữ file riêng thành .bak-wskit" "test -L $HOME/.claude-win/settings.json && grep -q own $HOME/.claude-win/settings.json.bak-wskit"
 rm "$HOME/.claude-win/settings.json" "$HOME/.claude-win/CLAUDE.md"; echo mine > "$HOME/.claude-win/CLAUDE.md"
 wskit profile add win >/dev/null
 check "add lại: nối lại symlink, giữ file riêng thành .bak-wskit" "test -L $HOME/.claude-win/settings.json && test -L $HOME/.claude-win/CLAUDE.md && grep -q mine $HOME/.claude-win/CLAUDE.md.bak-wskit"

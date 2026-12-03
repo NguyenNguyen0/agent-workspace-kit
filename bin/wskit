@@ -5,7 +5,7 @@ Lệnh:
   install-global   Cài rule, skill, hook Claude Code, global gitignore (một lần mỗi máy)
   init             Áp quy trình cho một workspace (repo đơn, monorepo, multi-repo)
   migrate          Chuyển workspace bố cục cũ (.wskit.toml, .secrets, .scratch) sang .workspace/
-  profile          Nhiều account Claude: add <tên> | list | rm <tên> (lệnh claude-<tên>)
+  profile          Nhiều account Claude: add <tên> | list | rm <tên> | sync (lệnh claude-<tên>)
   secret           set: lưu secret vào kho (giá trị qua stdin) | list: liệt kê tên biến
   sync             Cập nhật khối Workspace trong CLAUDE.md / CLAUDE.local.md
   md               Liệt kê file Markdown nằm ngoài allowlist
@@ -608,6 +608,11 @@ def cmd_doctor(a) -> int:
         bad("Hook trỏ tới file không còn tồn tại (repo bị chuyển chỗ?): " + ", ".join(missing)); errors += 1
     elif cmds:
         ok(f"{len(cmds)} hook Claude Code, đường dẫn hợp lệ")
+    broken = broken_shares(home)
+    if broken:
+        warn("Mục chia sẻ của profile bị thay bằng file riêng, chạy `wskit profile sync`: " + ", ".join(broken))
+    elif load_profiles(home):
+        ok("Profile Claude: symlink chia sẻ còn nguyên")
     cm = home / ".claude/CLAUDE.md"
     (ok if cm.exists() and MD_BEGIN in cm.read_text() else warn)("Rule chung trong ~/.claude/CLAUDE.md")
     (ok if shutil.which("gitleaks") else warn)("gitleaks" + ("" if shutil.which("gitleaks") else " chưa cài (paru -S gitleaks)"))
@@ -701,7 +706,8 @@ def strip_our_hooks(settings: dict) -> dict:
 # Mỗi account một thư mục cấu hình (CLAUDE_CONFIG_DIR). `~/.claude` là kho cấu hình chung;
 # profile khác symlink các mục dưới đây về đó. Đăng nhập, lịch sử, cache không bao giờ được chia sẻ.
 SHARED = ["settings.json", "CLAUDE.md", "keybindings.json", "statusline.sh", "skills",
-          "plugins/cache", "plugins/marketplaces", "plugins/known_marketplaces.json", "plugins/installed_plugins.json"]
+          "plugins/cache", "plugins/marketplaces", "plugins/known_marketplaces.json"]
+# Không chia sẻ plugins/installed_plugins.json: Claude ghi lại file này theo từng account (scope user/project).
 PROFILE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
@@ -775,6 +781,18 @@ def sync_profiles(home: Path, uninstall: bool) -> None:
         ok(f"Profile Claude: {', '.join(load_profiles(home))}" + (" (đã gỡ lệnh)" if uninstall else ""))
 
 
+def broken_shares(home: Path) -> list[str]:
+    """Mục chia sẻ của profile đã bị thay bằng file riêng (Claude ghi lại file thì symlink mất)."""
+    out = []
+    for name, dir_ in load_profiles(home).items():
+        d = Path(dir_)
+        if is_hub(home, d):
+            continue
+        out += [f"claude-{name}: {rel}" for rel in SHARED
+                if (home / ".claude" / rel).exists() and not (d / rel).is_symlink()]
+    return out
+
+
 def account_of(home: Path, d: Path) -> str:
     cfg = home / ".claude.json" if is_hub(home, d) else d / ".claude.json"
     try:
@@ -787,6 +805,9 @@ def account_of(home: Path, d: Path) -> str:
 def cmd_profile(a) -> int:
     home = Path.home()
     profiles = load_profiles(home)
+    if a.action == "sync":
+        sync_profiles(home, False)
+        return 0
     if a.action == "list":
         if not profiles:
             print("Chưa có profile. Thêm: wskit profile add <tên> [--dir ~/.claude]")
@@ -1010,8 +1031,8 @@ def main() -> int:
     s.add_argument("--file", help="file trong kho, mặc định agent.env (vd prod/backend.env)")
     s.set_defaults(fn=cmd_secret)
 
-    s = sub.add_parser("profile", help="nhiều account Claude: add | list | rm")
-    s.add_argument("action", choices=["add", "list", "rm"])
+    s = sub.add_parser("profile", help="nhiều account Claude: add | list | rm | sync")
+    s.add_argument("action", choices=["add", "list", "rm", "sync"])
     s.add_argument("name", nargs="?")
     s.add_argument("--dir", help="thư mục cấu hình, mặc định ~/.claude-<tên>; `~/.claude` cho account đang dùng")
     s.set_defaults(fn=cmd_profile)
