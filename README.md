@@ -124,6 +124,15 @@ wskit profile rm win                       # gỡ lệnh và symlink, giữ nguy
 - `claude-nguyen` cố ý không đặt `CLAUDE_CONFIG_DIR`: account mặc định lưu `.claude.json` ở `~/.claude.json`, đặt biến sẽ làm Claude tìm sai chỗ và coi như chưa đăng nhập.
 - Không chuyển account giữa phiên: thư mục cấu hình cố định theo tiến trình. Hai phiên hai account chạy song song được.
 
+Làm tiếp một phiên bằng account khác:
+
+```fish
+wskit session list nguyen 5          # 5 phiên gần nhất của account: id, giờ, thư mục, tiêu đề
+wskit session pull <id> --to win     # chép phiên sang win; bỏ --to thì chép vào account đang chạy
+```
+
+`pull` chép (không symlink) transcript, thư mục phụ của phiên và checkpoint, rồi in lệnh `--resume <id> --fork-session` để mở tiếp. Bản ở đích đã khác thì không ghi đè, trừ khi thêm `--force` (bản cũ giữ ở `.bak-wskit`). Mở tiếp nghĩa là lịch sử phiên được gửi dưới account đích và tính vào hạn mức của account đó.
+
 ## Giới hạn
 
 - Hook là lưới an toàn, không phải sandbox. Lớp git mới là chốt chặn.
