@@ -25,4 +25,4 @@ Làm ngay khi có được secret mới (người dùng dán vào chat, tìm th�
 - Chép giá trị vào code, test, docs, log, commit message, câu trả lời. Code đọc `process.env.X` / `os.environ["X"]`; `.env.example` để trống.
 
 ## Nghi lộ secret
-`wskit scan` (thêm `--history` để quét lịch sử bằng gitleaks). Báo tên biến và file. Thứ tự: rotate → thay bằng tên biến → commit. Dọn lịch sử git chỉ khi người dùng quyết định (phải force-push).
+Tìm trong repo bằng `git grep` (hoặc gitleaks nếu có), không in giá trị. Báo tên biến và file. Thứ tự: rotate → thay bằng tên biến → commit. Dọn lịch sử git chỉ khi người dùng quyết định (phải force-push).

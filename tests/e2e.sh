@@ -109,7 +109,7 @@ check "kho secret 700" "test \$(stat -c %a $SEC) = 700"
 check "có notes/plans/assets/scratch" "test -d .workspace/notes && test -d .workspace/plans && test -d .workspace/assets && test -d .workspace/scratch"
 check "CLAUDE.md root có khối" "grep -q 'wskit:begin' CLAUDE.md && grep -q 'codementor-backend' CLAUDE.md"
 check "không tạo AGENTS.md" "test ! -e AGENTS.md"
-check "pre-commit + pre-push" "grep -q wskit codementor-backend/.git/hooks/pre-commit && grep -q wskit codementor-backend/.git/hooks/pre-push"
+check "không cài hook git" "test ! -e codementor-backend/.git/hooks/pre-commit && test ! -e codementor-backend/.git/hooks/pre-push"
 printf %s 'Sup3r-S3cret-Pass!' | wskit secret set TEST_ADMIN_PASS >/dev/null
 printf %s "it's-prod-xyz-123456789" | wskit secret set AWS_SECRET --file prod/backend.env >/dev/null
 check "secret set ghi agent.env 600" "grep -q '^TEST_ADMIN_PASS=' $SEC/agent.env && test \$(stat -c %a $SEC/agent.env) = 600"
@@ -144,22 +144,14 @@ check "secret: hỏi khi cat file prod" "pre Bash $B '{\"command\":\"cat ../.wor
 check "secret: cat file đã đồng ý không hỏi" "test -z \"\$(pre Bash $W '{\"command\":\"cat .workspace/secrets/agent.env\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
 check "secret: source + dùng biến không hỏi" "test -z \"\$(pre Bash $B '{\"command\":\"source ../.workspace/secrets/prod/backend.env && aws s3 ls | tail -5\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
 check "secret: echo/printenv không chặn" "test -z \"\$(pre Bash $B '{\"command\":\"printenv | sort; echo \$TEST_ADMIN_PASS\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
-check "secret: hỏi khi ghi giá trị vào test" "pre Write $B '{\"file_path\":\"$B/test/login.spec.ts\",\"content\":\"pass: N3w-S3cret-Pass!\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
-check "secret: tên biến không hỏi" "test -z \"\$(pre Write $B '{\"file_path\":\"$B/t.ts\",\"content\":\"process.env.TEST_ADMIN_PASS\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
-check "secret: ghi vào kho không hỏi" "test -z \"\$(pre Write $W '{\"file_path\":\"$SEC/agent.env\",\"content\":\"N3w-S3cret-Pass!\"}' | python3 $KIT/hooks/claude/guard_secrets.py)\""
 
-check "scan sạch" "wskit scan"
-echo 'const p = "N3w-S3cret-Pass!"' > "$B/leak.ts"
-check "scan phát hiện rò rỉ" "! wskit scan"
-git -C "$B" add leak.ts
-check "pre-commit chặn commit" "! git -C $B commit -qm leak"
-git -C "$B" commit -qm leak --no-verify
-R="$T/remote.git"; git init -q --bare "$R"; git -C "$B" remote add origin "$R"
-check "pre-push chặn push có secret" "! git -C $B push -q origin main"
-git -C "$B" reset -q --hard HEAD~1
-check "pre-push cho push sạch" "git -C $B push -q origin main"
-echo y >> "$B/a.txt"; git -C "$B" commit -qam ok
-check "pre-push nhánh đã có trên remote" "git -C $B push -q origin main"
+H="$B/.git/hooks"
+printf '#!/bin/sh\nexec wskit precommit\n' > "$H/pre-commit"
+printf '#!/bin/sh\necho mine\n\n# wskit:begin\nwskit prepush "$@" || exit 1\n# wskit:end\n' > "$H/pre-push"
+check "doctor báo hook git cũ" "{ wskit doctor || true; } | grep -q 'còn hook pre-commit cũ'"
+wskit sync >/dev/null
+check "sync gỡ hook cũ, giữ phần hook riêng" "test ! -e $H/pre-commit && grep -q 'echo mine' $H/pre-push && ! grep -q wskit $H/pre-push"
+mkdir -p "$B/docs"
 echo "# plan" > "$B/docs-plan-x.md"
 check "wskit md liệt kê plan" "wskit md | grep -q docs-plan-x.md"
 wskit doctor > "$T/doc.txt" 2>&1
@@ -174,8 +166,7 @@ check "mode single, kho trong .workspace" "grep -q 'mode = \"single\"' .workspac
 check "CLAUDE.local.md có khối" "grep -q 'wskit:begin' CLAUDE.local.md && test ! -e CLAUDE.md"
 check "file cá nhân bị ignore" "test -z \"\$(git status --porcelain)\""
 printf %s 'tok_live_abcdef123456' | wskit secret set CMS_TOKEN >/dev/null
-check "secret: hỏi khi ghi token vào config" "pre Write $S '{\"file_path\":\"$S/apps/client/next.config.js\",\"content\":\"tok_live_abcdef123456\"}' | python3 $KIT/hooks/claude/guard_secrets.py | grep -q '\"ask\"'"
-mkdir -p apps/client; echo NEXT_PUBLIC_X=1 > apps/client/.env.production; git add -f apps/client/.env.production; git commit -qm env --no-verify
+mkdir -p apps/client; echo NEXT_PUBLIC_X=1 > apps/client/.env.production; git add -f apps/client/.env.production; git commit -qm env
 check "doctor báo .env.production bị track" "! wskit doctor"
 sed -i 's|^allow_tracked = \[\]|allow_tracked = ["apps/client/.env.production"]|' .workspace/wskit.toml
 check "doctor không lỗi" "wskit doctor"

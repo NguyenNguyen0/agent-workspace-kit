@@ -18,7 +18,6 @@ CONFIG_NAME = f"{WS_DIR}/wskit.toml"
 LEGACY_CONFIG = ".wskit.toml"         # bố cục cũ, chuyển bằng `wskit migrate`
 KIT_DIR = Path(__file__).resolve().parent.parent
 
-DEFAULT_PUBLIC_KEYS = ["*_URL", "*_HOST", "*_PORT", "*_USER", "*_USERNAME", "*_EMAIL", "*_REGION"]
 DEFAULT_IGNORE_DIRS = [
     ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
     ".next", ".turbo", ".cache", "coverage", ".agents", ".claude", ".codegraph",
@@ -175,23 +174,6 @@ def parse_env(path: Path) -> dict[str, str]:
                 v = v.strip("\"'")
         data[k.strip()] = v
     return data
-
-
-def collect_secrets(cfg: dict, root: Path) -> dict[str, str]:
-    """Map KEY -> value for every value that must never leave the secret store."""
-    public = cfg["secrets"].get("public_keys", DEFAULT_PUBLIC_KEYS)
-    min_len = int(cfg["secrets"].get("min_length", 8))
-    found: dict[str, str] = {}
-    sources = [parse_env(f) for f in secret_files(cfg, root)]
-    for src in sources:
-        for k, v in src.items():
-            if isinstance(v, str) and len(v) >= min_len and not match_any(k, public):
-                found[k] = v
-    return found
-
-
-def find_leaks(text: str, secrets: dict[str, str]) -> list[str]:
-    return sorted(k for k, v in secrets.items() if v and v in text)
 
 
 def run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:

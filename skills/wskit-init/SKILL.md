@@ -12,4 +12,4 @@ description: Thiết lập agent-workspace-kit cho project (repo đơn, monorepo
 3. Hỏi một lần: có thư mục Markdown nào là nội dung sản phẩm cần thêm vào `[markdown].allow` (vd `content/**`)?
 4. `wskit init`, rồi thêm pattern vừa hỏi vào `.workspace/wskit.toml`.
 5. Secret rời ở root (`.env.*`, `*.pem`): đề xuất từng mục, người dùng duyệt rồi mới chuyển: `.env*` → `.workspace/secrets/prod/`, `*.pem` → `~/.ssh/` (`chmod 600`) kèm khối `Host` cho `~/.ssh/config`.
-6. Nhờ người dùng điền `.workspace/secrets/agent.env` hoặc dùng skill `wskit-sync-secrets`. Chạy `wskit doctor`, báo các mục ✗. Repo đơn có Dockerfile: đề xuất thêm `.workspace` vào `.dockerignore` (file của team, hỏi trước khi sửa). Repo dùng husky/lefthook: nhắc thêm `wskit precommit` và `wskit prepush` vào hook của công cụ đó.
+6. Nhờ người dùng điền `.workspace/secrets/agent.env` hoặc dùng skill `wskit-sync-secrets`. Chạy `wskit doctor`, báo các mục ✗. Repo đơn có Dockerfile: đề xuất thêm `.workspace` vào `.dockerignore` (file của team, hỏi trước khi sửa).

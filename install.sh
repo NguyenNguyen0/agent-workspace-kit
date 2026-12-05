@@ -9,7 +9,7 @@ python3 - <<'PY' || { echo "Cần Python >= 3.11 (tomllib)"; exit 1; }
 import sys; assert sys.version_info >= (3, 11)
 PY
 
-chmod +x "$KIT/bin/wskit" "$KIT/hooks/claude/"*.py "$KIT/hooks/git/"*
+chmod +x "$KIT/bin/wskit" "$KIT/hooks/claude/"*.py
 "$KIT/bin/wskit" install-global "$@"
 
 case ":$PATH:" in
@@ -17,4 +17,3 @@ case ":$PATH:" in
   *) echo
      echo "~/.local/bin chưa có trong PATH. Với fish:  fish_add_path ~/.local/bin" ;;
 esac
-command -v gitleaks >/dev/null || echo "Khuyến nghị cài gitleaks:  paru -S gitleaks"

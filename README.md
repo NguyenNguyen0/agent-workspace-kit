@@ -3,10 +3,10 @@
 Repo chứa toàn bộ cấu hình Claude Code của tôi và công cụ đi kèm, cài một lần bằng `./install.sh`:
 
 1. **Quy trình workspace:** agent có chỗ riêng cho plan, ghi chú, nháp, secret (`.workspace/`), không rải `.md` khắp codebase.
-2. **Secret:** agent dùng được secret để debug (SSH/EC2, DB, API) mà secret không lọt lên git.
+2. **Secret:** agent dùng được secret để debug (SSH/EC2, DB, API); kho secret nằm ngoài git.
 3. **DX của CLI (`claude/`):** status line, phím tắt, mod TUI (xem mục [Cấu hình Claude Code](#cấu-hình-claude-code)).
 
-Nguyên tắc: **lúc agent làm việc chỉ hỏi hoặc nhắc, chặn cứng đặt ở git** (pre-commit, pre-push).
+Nguyên tắc: **chỉ hỏi hoặc nhắc, không chặn cứng.** Kit không quét nội dung commit/push tìm secret.
 
 ## Bố cục workspace
 
@@ -31,11 +31,10 @@ Nguyên tắc: **lúc agent làm việc chỉ hỏi hoặc nhắc, chặn cứng
 | Lớp | Thành phần | Hành vi |
 |---|---|---|
 | Chỉ dẫn | `rules/agent-workspace.md` (3 dòng, global) + khối Workspace (chỉ tên biến) | Agent biết để file ở đâu, dùng tên biến |
-| Hook Claude Code | `guard_secrets.py` | Đọc file trong kho → **hỏi** một lần mỗi phiên cho mỗi file. Ghi giá trị secret vào file trong repo → hỏi. `source kho/x.env && lệnh` không hỏi |
+| Hook Claude Code | `guard_secrets.py` | Đọc file trong kho → **hỏi** một lần mỗi phiên cho mỗi file. `source kho/x.env && lệnh` không hỏi |
 | | `guard_md.py` | Tạo `.md` mới ngoài allowlist và `.workspace/` → hỏi |
 | | `session_env.py` | Đầu phiên nạp `agent.env` vào mọi lệnh Bash qua `CLAUDE_ENV_FILE`. Biến thêm giữa phiên dùng được ngay |
-| Git | `wskit precommit`, `wskit prepush` (+ gitleaks) | **Chặn** commit/push chứa giá trị secret hoặc file nhạy cảm |
-| Rà soát | `wskit scan`, `wskit doctor`, `wskit md` | Rò rỉ cũ, cấu hình sai, `.md` tồn đọng |
+| Kiểm tra | `wskit doctor`, `wskit md` | Cấu hình sai, `.md` tồn đọng |
 
 Hook lỗi hoặc file hook mất (repo bị chuyển chỗ) thì bỏ qua, không chặn tool. `wskit doctor` báo đường dẫn hook hỏng.
 
@@ -45,7 +44,6 @@ Hook lỗi hoặc file hook mất (repo bị chuyển chỗ) thì bỏ qua, khô
 git clone git@github.com:NguyenNguyen0/agent-workspace-kit.git ~/dev/agent-workspace-kit
 ~/dev/agent-workspace-kit/install.sh      # chạy lại bao nhiêu lần cũng được
 fish_add_path ~/.local/bin                # nếu được nhắc
-paru -S gitleaks                          # khuyến nghị
 ```
 
 Cài: lệnh `~/.local/bin/wskit`, import rule vào `~/.claude/CLAUDE.md`, 3 skill vào `~/.claude/skills/`, 4 hook vào `~/.claude/settings.json` (backup `settings.json.bak-wskit`), khối ignore trong global gitignore. Hook chỉ hoạt động trong workspace có `.workspace/wskit.toml`. Chuyển repo kit sang chỗ khác thì chạy lại `install.sh` từ chỗ mới.
@@ -67,10 +65,7 @@ wskit doctor
 | `wskit secret set/list` | Thêm/sửa secret (agent dùng qua skill `wskit-sync-secrets`) |
 | `wskit sync` | Sửa tay file trong kho, cập nhật danh sách tên biến trong khối Workspace |
 | `wskit md [--older-than 14] [--json]` | Xem `.md` tồn đọng (skill `wskit-hygiene` dọn) |
-| `wskit scan [--history]` | Trước khi public repo, hoặc nghi lộ secret |
 | `wskit doctor` | Máy mới, hook không chạy, sau khi chuyển repo kit |
-
-Repo dùng husky/lefthook (`core.hooksPath`): thêm `wskit precommit` và `wskit prepush "$@"` vào hook của công cụ đó.
 
 ## Skill
 

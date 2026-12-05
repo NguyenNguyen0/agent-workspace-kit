@@ -10,9 +10,6 @@ Lệnh:
   secret           set: lưu secret vào kho (giá trị qua stdin) | list: liệt kê tên biến
   sync             Cập nhật khối Workspace trong CLAUDE.md / CLAUDE.local.md
   md               Liệt kê file Markdown nằm ngoài allowlist
-  scan             Quét giá trị secret trong file của mọi repo (+ gitleaks nếu có)
-  precommit        Dùng trong git pre-commit hook
-  prepush          Dùng trong git pre-push hook
   doctor           Kiểm tra cấu hình
 """
 from __future__ import annotations
@@ -32,7 +29,7 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KIT / "lib"))
 from wskit_core import (  # noqa: E402
-    CONFIG_NAME, LEGACY_CONFIG, WS_DIR, collect_secrets, find_leaks, find_root, git_root_of,
+    CONFIG_NAME, LEGACY_CONFIG, WS_DIR, find_root, git_root_of,
     is_legacy, is_within, iter_markdown, load_config, match_any, md_allowlist, parse_env,
     run, secret_dirs, secret_files, workspace_repos,
 )
@@ -44,7 +41,7 @@ SENSITIVE_NAMES = ["*.pem", "*.key", ".env", ".env.*", "*.env", "id_rsa*", "id_e
 SAFE_NAMES = ["*.example", "*.sample", "*.template"]
 WS_SUBDIRS = ["secrets/prod", "notes", "plans", "assets", "scratch"]
 EXCLUDE_LINES = [f"{WS_DIR}/", "CLAUDE.local.md", ".claude/settings.local.json"]
-GIT_HOOKS = {"pre-commit": "wskit precommit || exit 1", "pre-push": 'wskit prepush "$@" || exit 1'}
+OLD_GIT_HOOKS = ("pre-commit", "pre-push")  # bản kit cũ cài; `wskit sync` gỡ
 
 _tty = sys.stdout.isatty()
 def _c(code: str, s: str) -> str:
@@ -168,20 +165,23 @@ def write_excludes(repos: list[Path]) -> None:
         upsert_block(repo / ".git/info/exclude", "\n".join(EXCLUDE_LINES), SH_BEGIN, SH_END)
 
 
-def install_git_hooks(repo: Path) -> None:
-    hooks_path = git(repo, "config", "--get", "core.hooksPath").strip()
-    if hooks_path:
-        warn(f"{repo.name}: dùng core.hooksPath={hooks_path} (husky/lefthook?). "
-             "Thêm `wskit precommit` và `wskit prepush` vào hook của công cụ đó.")
-        return
-    for name, line in GIT_HOOKS.items():
+def old_git_hooks(repo: Path) -> list[Path]:
+    """Hook git quét secret do bản kit cũ cài. Lệnh nó gọi không còn, để lại sẽ chặn commit."""
+    found = []
+    for name in OLD_GIT_HOOKS:
         hook = repo / ".git/hooks" / name
-        if hook.exists() and "wskit" not in hook.read_text():
-            upsert_block(hook, line, SH_BEGIN, SH_END)
-        else:
-            hook.parent.mkdir(parents=True, exist_ok=True)
-            hook.write_text((KIT / "hooks/git" / name).read_text())
-        hook.chmod(0o755)
+        if hook.is_file() and re.search(r"\bwskit (precommit|prepush)\b", hook.read_text(errors="ignore")):
+            found.append(hook)
+    return found
+
+
+def remove_old_git_hooks(repo: Path) -> None:
+    for hook in old_git_hooks(repo):
+        if SH_BEGIN in hook.read_text():  # khối chèn vào hook có sẵn
+            remove_block(hook, SH_BEGIN, SH_END)
+        else:  # file do kit chép nguyên
+            hook.unlink()
+        ok(f"{repo.name}: gỡ hook {hook.name} cũ")
 
 
 def write_config(root: Path, name: str, mode: str, repos: list[str], allow_extra: list[str] = ()) -> None:
@@ -214,8 +214,6 @@ def cmd_init(a) -> int:
     steps.append((f"Tạo {WS_DIR}/{{secrets (700),notes,plans,assets,scratch}}", lambda: make_ws_dirs(root, name)))
     steps.append((f"Ignore {WS_DIR}/ và file cá nhân trong .git/info/exclude (không đụng .gitignore chung)",
                   lambda: write_excludes(rps)))
-    for repo in rps:
-        steps.append((f"Cài git pre-commit + pre-push cho {repo.name}", lambda r=repo: install_git_hooks(r)))
     steps.append(("Khối Workspace trong " + ("CLAUDE.md" if mode == "multi" else "CLAUDE.local.md"),
                   lambda: do_sync(root)))
 
@@ -314,7 +312,6 @@ def cmd_migrate(a) -> int:
          finish_cfg),
         ("Cập nhật .git/info/exclude", lambda: write_excludes(rps)),
     ]
-    steps += [(f"Cài git pre-commit + pre-push cho {r.name}", lambda r=r: install_git_hooks(r)) for r in rps]
     steps.append(("Cập nhật khối Workspace", lambda: (load_config.cache_clear(), do_sync(root))))
 
     head(f"wskit migrate: {root}" + (" (dry-run)" if a.dry_run else ""))
@@ -334,6 +331,8 @@ def cmd_migrate(a) -> int:
 def do_sync(root: Path) -> None:
     load_config.cache_clear()
     cfg = load_config(root)
+    for repo in workspace_repos(root, cfg):
+        remove_old_git_hooks(repo)
     store = secret_dirs(cfg, root)[0]
     agent_file = store / cfg["secrets"].get("agent_env", "agent.env")
     agent_keys = sorted(k for k, v in parse_env(agent_file).items() if v)
@@ -448,138 +447,6 @@ def cmd_md(a) -> int:
     return 0
 
 
-# ------------------------------------------------------------------ scan
-def scan_text(text: str, secrets: dict[str, str]) -> list[tuple[str, int]]:
-    hits = []
-    for k in find_leaks(text, secrets):
-        line = text[: text.index(secrets[k])].count("\n") + 1
-        hits.append((k, line))
-    return hits
-
-
-def read_text(path: Path) -> str | None:
-    try:
-        if path.stat().st_size > 2_000_000:
-            return None
-        b = path.read_bytes()
-    except OSError:
-        return None
-    return None if b"\0" in b[:8000] else b.decode("utf-8", errors="replace")
-
-
-def cmd_scan(a) -> int:
-    root = require_root()
-    cfg = load_config(root)
-    secrets = collect_secrets(cfg, root)
-    head(f"wskit scan: {len(secrets)} giá trị secret, {root}")
-    findings = 0
-    for repo in workspace_repos(root, cfg):
-        files = git(repo, "ls-files").splitlines()
-        untracked = git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
-        repo_hits = 0
-        for label, lst in (("tracked", files), ("untracked", untracked)):
-            for rel in lst:
-                if is_sensitive(rel, allow_tracked(repo)):
-                    bad(f"{repo.name}/{rel}: file nhạy cảm ({label}), không nên nằm trong repo")
-                    repo_hits += 1
-                text = read_text(repo / rel)
-                if text is None or not secrets:
-                    continue
-                for k, line in scan_text(text, secrets):
-                    bad(f"{repo.name}/{rel}:{line} chứa giá trị của {k} ({label})")
-                    repo_hits += 1
-        if a.history and shutil.which("gitleaks"):
-            r = run(["gitleaks", "git", str(repo), "--redact", "--no-banner"])
-            if r.returncode == 1:
-                bad(f"{repo.name}: gitleaks phát hiện secret trong lịch sử:\n{r.stdout or r.stderr}")
-                repo_hits += 1
-        if repo_hits == 0:
-            ok(f"{repo.name}: sạch")
-        findings += repo_hits
-    if a.history and not shutil.which("gitleaks"):
-        warn("Chưa cài gitleaks nên không quét lịch sử commit (paru -S gitleaks)")
-    if findings:
-        print("\nRotate secret bị lộ trước, sau đó thay giá trị bằng tên biến.")
-    return 1 if findings else 0
-
-
-
-
-# ------------------------------------------------------------------ git hooks
-def push_findings(secrets: dict[str, str], added: str, names: list[str], allow: list[str]) -> list[str]:
-    out = [f"File nhạy cảm: {n}" for n in names if is_sensitive(n, allow)]
-    out += [f"Có giá trị của {k}" for k in find_leaks(added, secrets)] if secrets else []
-    return out
-
-
-def workspace_secrets(repo: Path) -> dict[str, str]:
-    root = find_root(repo)
-    return collect_secrets(load_config(root), root) if root else {}
-
-
-def cmd_precommit(a) -> int:
-    top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
-    if not top:
-        return 0
-    repo = Path(top)
-    failed = False
-    if shutil.which("gitleaks"):
-        r = run(["gitleaks", "git", "--pre-commit", "--staged", "--redact", "--no-banner"], cwd=repo)
-        if r.returncode not in (0, 1):  # bản gitleaks cũ không có lệnh `git`
-            r = run(["gitleaks", "protect", "--staged", "--redact", "--no-banner"], cwd=repo)
-        if r.returncode == 1:
-            print(r.stdout or r.stderr, file=sys.stderr)
-            failed = True
-    secrets = workspace_secrets(repo)
-    staged = [p for p in run(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
-                             cwd=repo).stdout.split("\0") if p]
-    for rel in staged:
-        if is_sensitive(rel, allow_tracked(repo)):
-            print(f"[wskit] Đang commit file nhạy cảm: {rel}", file=sys.stderr)
-            failed = True
-        if not secrets:
-            continue
-        blob = run(["git", "show", f":{rel}"], cwd=repo).stdout
-        for k, line in scan_text(blob, secrets):
-            print(f"[wskit] {rel}:{line} chứa giá trị của {k}", file=sys.stderr)
-            failed = True
-    if failed:
-        print("[wskit] Commit bị chặn. Gỡ secret khỏi file (dùng tên biến) rồi commit lại.", file=sys.stderr)
-    return 1 if failed else 0
-
-
-def cmd_prepush(a) -> int:
-    """stdin: `<local ref> <local sha> <remote ref> <remote sha>` mỗi dòng (git pre-push)."""
-    top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
-    if not top:
-        return 0
-    repo = Path(top)
-    secrets = workspace_secrets(repo)
-    failed = False
-    for line in sys.stdin:
-        parts = line.split()
-        if len(parts) != 4 or set(parts[1]) == {"0"}:  # xoá nhánh: không có gì để quét
-            continue
-        local, remote = parts[1], parts[3]
-        rng = [f"{remote}..{local}"]
-        if set(remote) == {"0"} or run(["git", "cat-file", "-e", remote], cwd=repo).returncode:
-            rng = [local, "--not", "--remotes"]  # nhánh mới hoặc remote sha không có ở local
-        if shutil.which("gitleaks"):
-            r = run(["gitleaks", "git", str(repo), "--log-opts", " ".join(rng), "--redact", "--no-banner"])
-            if r.returncode == 1:
-                print(r.stdout or r.stderr, file=sys.stderr)
-                failed = True
-        patch = git(repo, "log", "-p", "--no-color", "--format=", *rng)
-        added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
-        names = git(repo, "log", "--name-only", "--diff-filter=A", "--format=", *rng).split()
-        for msg in push_findings(secrets, added, names, allow_tracked(repo)):
-            print(f"[wskit] {parts[0]}: {msg}", file=sys.stderr)
-            failed = True
-    if failed:
-        print("[wskit] Push bị chặn. Sửa commit (rebase/amend) để gỡ secret, rotate nếu đã lộ.", file=sys.stderr)
-    return 1 if failed else 0
-
-
 # ------------------------------------------------------------------ doctor
 OUR_HOOK = re.compile(r"/hooks/claude/(guard_md|guard_secrets|session_env)\.py")
 HOOK_PATH = re.compile(r"""([^\s'";=]+/hooks/claude/\w+\.py)""")
@@ -616,7 +483,6 @@ def cmd_doctor(a) -> int:
         ok("Profile Claude: symlink chia sẻ còn nguyên")
     cm = home / ".claude/CLAUDE.md"
     (ok if cm.exists() and MD_BEGIN in cm.read_text() else warn)("Rule chung trong ~/.claude/CLAUDE.md")
-    (ok if shutil.which("gitleaks") else warn)("gitleaks" + ("" if shutil.which("gitleaks") else " chưa cài (paru -S gitleaks)"))
 
     root = find_root(Path.cwd())
     if not root:
@@ -644,14 +510,8 @@ def cmd_doctor(a) -> int:
                 warn(f"{f.name} không phải cú pháp shell hợp lệ, `source` sẽ lỗi (bọc giá trị trong '...')")
 
     for repo in workspace_repos(root, cfg):
-        hp = git(repo, "config", "--get", "core.hooksPath").strip()
-        for name in GIT_HOOKS:
-            hook = (repo / hp / name) if hp else (repo / ".git/hooks" / name)
-            if hook.exists() and "wskit" in hook.read_text():
-                ok(f"{repo.name}: {name}")
-            else:
-                (warn if hp else bad)(f"{repo.name}: chưa có {name} wskit" + (f" (hooksPath={hp})" if hp else ""))
-                errors += 0 if hp else 1
+        for hook in old_git_hooks(repo):
+            bad(f"{repo.name}: còn hook {hook.name} cũ, sẽ chặn git (chạy `wskit sync`)"); errors += 1
         files = git(repo, "ls-files").splitlines()
         tracked = [p for p in files if is_sensitive(p, allow_tracked(repo))]
         if tracked:
@@ -674,7 +534,7 @@ def cmd_doctor(a) -> int:
 # ------------------------------------------------------------------ install-global
 HOOKS = [  # (event, matcher, script)
     ("PreToolUse", "Write", "guard_md.py"),
-    ("PreToolUse", "Read|Write|Edit|MultiEdit|Bash", "guard_secrets.py"),
+    ("PreToolUse", "Read|Bash", "guard_secrets.py"),
     ("PostToolUse", "Read|Bash", "guard_secrets.py"),
     ("SessionStart", None, "session_env.py"),
 ]
@@ -1126,14 +986,6 @@ def main() -> int:
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_md)
 
-    s = sub.add_parser("scan", help="quét rò rỉ secret trong các repo")
-    s.add_argument("--history", action="store_true", help="quét cả lịch sử commit bằng gitleaks")
-    s.set_defaults(fn=cmd_scan)
-
-    sub.add_parser("precommit", help="dùng trong git pre-commit").set_defaults(fn=cmd_precommit)
-    s = sub.add_parser("prepush", help="dùng trong git pre-push")
-    s.add_argument("remote", nargs="*", help="tên và URL remote do git truyền vào (không dùng)")
-    s.set_defaults(fn=cmd_prepush)
     sub.add_parser("doctor", help="kiểm tra cấu hình").set_defaults(fn=cmd_doctor)
 
     a = p.parse_args()

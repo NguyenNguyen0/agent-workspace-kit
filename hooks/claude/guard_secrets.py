@@ -4,10 +4,7 @@
 PreToolUse  (Read|Write|Edit|MultiEdit|Bash):
 - Read, or a Bash read command (cat, grep, cp...) on a file in the secret store:
   ask once per session per file. `source <store>/x.env && cmd` is never asked.
-- Write/Edit putting a known secret value into a file outside the store: ask.
 PostToolUse (Read|Bash): remember files the user allowed in this session.
-
-Hard blocking lives in git: `wskit precommit` and `wskit prepush`.
 """
 import json
 import re
@@ -17,7 +14,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lib"))
-from wskit_core import collect_secrets, find_leaks, find_root, is_within, load_config, secret_dirs  # noqa: E402
+from wskit_core import find_root, is_within, load_config, secret_dirs  # noqa: E402
 
 READ_VERBS = {"cat", "bat", "less", "more", "head", "tail", "nl", "sed", "awk", "grep", "rg", "strings",
               "xxd", "od", "hexdump", "base64", "cp", "scp", "rsync", "curl", "tee", "vim", "nano", "code"}
@@ -117,17 +114,6 @@ def main() -> None:
             ask("Lệnh này đọc file secret: " + ", ".join(Path(p).name for p in new) +
                 ". Đồng ý thì không hỏi lại các file này trong phiên.")
         return
-
-    if tool in ("Write", "Edit", "MultiEdit") and fp and event == "PreToolUse":
-        if any(is_within(fp, d) for d in dirs):
-            return
-        text = ti.get("content") or ti.get("new_string") or ""
-        for e in ti.get("edits", []) or []:
-            text += "\n" + (e.get("new_string") or "")
-        leaks = find_leaks(text, collect_secrets(cfg, root))
-        if leaks:
-            ask(f"Nội dung ghi vào '{fp.name}' chứa giá trị secret của {', '.join(leaks)}. "
-                f"Nên dùng tên biến (vd `${leaks[0]}`). Pre-commit sẽ chặn nếu file này được commit.")
 
 
 if __name__ == "__main__":
